@@ -170,7 +170,7 @@ npm test
 
 À chaque redémarrage (`index.js` ou `npm run snapshot`), CIVIS calcule l'empreinte SHA-256 du code source (`src/`, fichiers `.js`/`.sh` racine et `package.json` hors champ `version`). En cas de modification, il incrémente automatiquement la version au format `<base>-snapshot.YYYYMMDD.<N>` dans `package.json` et `src/version.json`, puis l'affiche en statut Discord personnalisé (`v<version>`).
 
-Consultez [CHANGELOG.md](CHANGELOG.md) pour l'historique détaillé des versions.
+Consultez [CHANGELOG.md](CHANGELOG.md) pour l'historique détaillé des versions et [ROADMAP.md](ROADMAP.md) pour la feuille de route des prochaines versions (`v1.3.0` / `v1.4.0`).
 
 ## Contribuer
 
