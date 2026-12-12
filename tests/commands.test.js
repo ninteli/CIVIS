@@ -50,6 +50,9 @@ describe('Enregistrement des commandes slash (commands.js)', () => {
     const names = globalCalls[0].map((c) => c.name);
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes('ask'), 'La commande /ask doit etre enregistree');
+    const askCmd = globalCalls[0].find((c) => c.name === 'ask');
+    const askOptionNames = (askCmd?.options || []).map((o) => o.name);
+    assert.deepEqual(askOptionNames, ['question', 'serveur', 'salon', 'role', 'fichier', 'prive']);
     assert.ok(names.includes('plan'), 'La commande /plan doit etre enregistree');
     assert.ok(!names.includes('agent'), 'La commande /agent ne doit plus etre enregistree');
     assert.ok(names.includes('export'), 'La commande /export doit etre enregistree');

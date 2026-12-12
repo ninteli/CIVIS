@@ -8,7 +8,7 @@ Bot Discord d'administration de serveur propulsé par **IA locale (`llama.cpp`)*
 
 ## Fonctionnalités principales
 
-- **Conversation & lecture (`/ask`, `@CIVIS`)** : réponses contextuelles, analyse de la structure du serveur, inspection des événements planifiés, des règles AutoMod, de l'Onboarding / *Salons et rôles* et de l'Écran de bienvenue, recherche dans l'App Directory Discord.
+- **Conversation & lecture (`/ask`, `@CIVIS`)** : réponses contextuelles, import ciblé de paramètres du serveur directement dans `/ask` (salons, rôles, structure complète filtrée selon les droits du membre), inspection des événements planifiés, des règles AutoMod, de l'Onboarding / *Salons et rôles* et de l'Écran de bienvenue, recherche dans l'App Directory Discord.
 - **Planificateur multi-étapes (`/plan`)** : génération de plans complets avec pré-validation serveur, aperçu interactif, modification, validation puis exécution en direct (création, modification, archivage et suppression de salons, catégories, rôles, permissions, événements planifiés — titre, lieu externe ou salon vocal/conférence, description, début et fin — règles AutoMod `Keyword`, `Spam`, `KeywordPreset`, `MentionSpam`, `MemberProfile` avec rotation automatique vers les logs `.md` en cas de quota atteint, configuration de l'Onboarding / *Salons et rôles* et de l'Écran de bienvenue avec contrôle strict des droits et de la hiérarchie Discord).
 - **Validation publique par boutons** : délégation sécurisée lorsqu'un membre n'a pas les permissions requises, et confirmation obligatoire avant toute suppression (avec archivage automatique en cas d'expiration).
 - **Suggestions proactives (`/suggestions`)** : analyse des *Audit Logs* Discord (salons, rôles, événements planifiés, Onboarding, règles AutoMod) pour proposer des suites logiques après une modification du serveur.
@@ -128,7 +128,7 @@ CIVIS/
 ## Commandes Discord
 
 - `/ping` : Test basique (latence et version snapshot actuelle) — *partout (Guild + User App)*
-- `/ask question:<texte> [fichier] [prive]` : Poser une question (mode conversation + lecture, recherche App Directory, analyse de fichier `.md`/`.json`/`.txt`, option `prive` avec bouton *Partager ici*) — *partout (Guild + User App)*
+- `/ask question:<texte> [serveur] [salon] [role] [fichier] [prive]` : Poser une question avec import optionnel de paramètres du serveur (`salons`, `roles`, `salons_roles`, `complet`, un `salon` ou un `role` précis — filtré selon vos droits), recherche App Directory, analyse de fichier `.md`/`.json`/`.txt`, option `prive` avec bouton *Partager ici* — *partout (Guild + User App)*
 - `/brouillon demande:<texte> [export] [prive]` : Génère hors-ligne un script `.json` validé et prêt pour `/import` (optionnellement à partir d'un fichier `/export` `.md`) — *partout (Guild + User App)*
 - `/plan demande:<texte>` : Configuration multi-étapes du serveur (aperçu, modification, validation puis exécution en direct) — *serveur uniquement*
 - `/set apikey` : Panneau interactif Components V2 de configuration IA (fournisseur, clé API chiffrée saisie par modale, sélecteur de modèle, test, options Gemini `thinking_level` et cascade automatique) — *partout (Guild + User App)*

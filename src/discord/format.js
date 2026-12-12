@@ -257,6 +257,7 @@ function buildChatReplyPayload({
   actionOk = true,
   ephemeral = false,
   actionRows = [],
+  contextLabel = null,
 } = {}) {
   const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
   if (isDebug) {
@@ -281,7 +282,10 @@ function buildChatReplyPayload({
     title = '✅ CIVIS — Action exécutée';
   }
 
-  const subtitle = usedTool ? formatActionPill(usedTool, toolArgs) : null;
+  const subtitleParts = [];
+  if (usedTool) subtitleParts.push(formatActionPill(usedTool, toolArgs));
+  if (contextLabel) subtitleParts.push(`⚙️ ${contextLabel}`);
+  const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' • ') : null;
   const fallbackLine = buildFallbackNotice(stats).trim();
 
   const card = buildV2Card({

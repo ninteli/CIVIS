@@ -21,9 +21,9 @@ Objectif : enrichir `/ask` pour en faire le point d'entrée principal (en rempla
 - [x] Nettoyer le code mort lié uniquement à `/agent` tout en préservant les modules partagés (`brain.js`, `tools.js`, `approvals.js`, `planner.js`) et adapter la suite de tests.
 
 ### 3. Import de paramètres serveur dans `/ask`
-- [ ] Permettre d'importer des éléments du serveur directement dans `/ask` (salons, rôles, contexte serveur) afin de les faire analyser par l'IA.
-- [ ] Réutiliser le filtrage strict par permissions de `src/discord/server-export.js` afin qu'un membre ne puisse jamais exposer des salons ou rôles auxquels il n'a pas accès.
-- [ ] Gérer la troncature / budget de contexte pour rester compatible avec l'IA locale (Gemma 3 1B) comme avec les APIs externes.
+- [x] Permettre d'importer des éléments du serveur directement dans `/ask` (salons, rôles, contexte serveur) afin de les faire analyser par l'IA.
+- [x] Réutiliser le filtrage strict par permissions de `src/discord/server-export.js` afin qu'un membre ne puisse jamais exposer des salons ou rôles auxquels il n'a pas accès.
+- [x] Gérer la troncature / budget de contexte pour rester compatible avec l'IA locale (Gemma 3 1B) comme avec les APIs externes.
 
 ### 4. Boutons interactifs dans `/ask` (*Répondre*, *Régénérer*, *Préparer le plan*)
 - [ ] Ajouter une barre de boutons Components V2 sous les réponses `/ask` :

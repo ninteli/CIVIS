@@ -1752,7 +1752,486 @@ async function buildServerExport({
   };
 }
 
+const ASK_SERVER_SCOPES = Object.freeze({
+  SALONS: 'salons',
+  ROLES: 'roles',
+  SALONS_ROLES: 'salons_roles',
+  COMPLET: 'complet',
+});
+
+const VALID_ASK_SERVER_SCOPES = new Set(Object.values(ASK_SERVER_SCOPES));
+
+function isChannelPubliclyVisible(channel, guild) {
+  if (!channel || !guild) return true;
+  if (channel.type === ChannelType.PrivateThread) return false;
+  const everyoneRole = guild.roles?.everyone || guild.roles?.cache?.get?.(guild.id) || null;
+  if (everyoneRole && typeof channel.permissionsFor === 'function') {
+    const perms = channel.permissionsFor(everyoneRole);
+    if (perms && typeof perms.has === 'function') {
+      return perms.has(PermissionsBitField.Flags.ViewChannel);
+    }
+  }
+  if (
+    channel.permissionOverwrites?.cache?.get?.(guild.id)?.deny?.has?.(
+      PermissionsBitField.Flags.ViewChannel
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function truncateCompactText(value, maxLen) {
+  const clean = String(value || '').replace(/\r?\n/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return clean.slice(0, Math.max(1, maxLen - 1)).trimEnd() + '…';
+}
+
+function formatCompactOverwrites(overwrites, maxEntries = 10) {
+  if (!Array.isArray(overwrites) || overwrites.length === 0) return null;
+  const shown = overwrites.slice(0, maxEntries).map((ow) => {
+    const parts = [];
+    if (ow.allow?.length > 0) parts.push('+' + ow.allow.join(', +'));
+    if (ow.deny?.length > 0) parts.push('-' + ow.deny.join(', -'));
+    return `${ow.targetLabel} (${parts.join(' / ')})`;
+  });
+  if (overwrites.length > maxEntries) {
+    shown.push(`+${overwrites.length - maxEntries} autre(s)`);
+  }
+  return shown.join(' ; ');
+}
+
+function formatRoleManagedLabel(role) {
+  if (!role?.managed) return 'Non';
+  if (role.tags?.botId) return 'Oui (bot)';
+  if (role.tags?.premiumSubscriberRole) return 'Oui (boost)';
+  if (role.tags?.integrationId) return 'Oui (intégration)';
+  return 'Oui';
+}
+
+function formatChannelFlags(serialized) {
+  const opts = [];
+  if (serialized.nsfw) opts.push('NSFW');
+  if (serialized.spoiler) opts.push('spoiler');
+  if (serialized.rateLimitPerUser > 0) opts.push(`slowmode ${serialized.rateLimitPerUser}s`);
+  if (serialized.isResourceChannel) opts.push('ressource Guide');
+  if (serialized.permissionsLocked) opts.push('permissions synchronisées');
+  return opts;
+}
+
+function formatChannelDetailLines(channel, guild, member) {
+  const s = serializeChannel(channel, guild);
+  const isCategory = channel.type === ChannelType.GuildCategory;
+  const isVoice =
+    channel.type === ChannelType.GuildVoice || channel.type === ChannelType.GuildStageVoice;
+  const prefix = isCategory || isVoice ? '' : '#';
+
+  const lines = [];
+  lines.push(
+    `## Détail ${isCategory ? 'de la catégorie' : 'du salon'} : ${prefix}${s.name} (ID : \`${s.id}\`)`
+  );
+  lines.push(`- **Type** : \`${s.typeLabel}\` | **Position** : ${s.position}`);
+
+  if (!isCategory && s.parentId) {
+    const parent = channel.parent || guild.channels?.cache?.get?.(s.parentId) || null;
+    if (parent && canMemberViewChannel(parent, member, guild)) {
+      lines.push(`- **Catégorie parente** : ${parent.name} (\`${parent.id}\`)`);
+    }
+  }
+
+  if (s.topic) {
+    lines.push(`- **Sujet** : ${truncateCompactText(s.topic, 300)}`);
+  }
+
+  const flags = formatChannelFlags(s);
+  if (flags.length > 0) {
+    lines.push(`- **Options** : ${flags.join(', ')}`);
+  }
+
+  if (isVoice) {
+    const audioParts = [];
+    if (s.bitrate) audioParts.push(`bitrate ${Math.round(s.bitrate / 1000)} kbps`);
+    audioParts.push(`limite ${s.userLimit > 0 ? s.userLimit + ' membres' : 'illimitée'}`);
+    audioParts.push(`région ${s.rtcRegion || 'auto'}`);
+    lines.push(`- **Audio** : ${audioParts.join(', ')}`);
+  }
+
+  if (s.tags.length > 0) {
+    lines.push(`- **Tags forum** : ${s.tags.join(', ')}`);
+  }
+
+  const owSummary = formatCompactOverwrites(s.overwrites, 15);
+  lines.push(`- **Permissions spécifiques (overwrites)** : ${owSummary || 'Aucune surcharge spécifique'}`);
+
+  let containsPrivateData = !isChannelPubliclyVisible(channel, guild);
+
+  if (isCategory) {
+    const children = sortChannelsInGroup(
+      toArray(guild.channels?.cache).filter(
+        (c) =>
+          c.parentId === channel.id &&
+          !isThreadChannelType(c.type) &&
+          canMemberViewChannel(c, member, guild)
+      )
+    );
+    lines.push(`- **Salons visibles dans cette catégorie (${children.length})** :`);
+    if (children.length === 0) {
+      lines.push('  - *(aucun salon visible)*');
+    } else {
+      for (const child of children) {
+        if (!isChannelPubliclyVisible(child, guild)) {
+          containsPrivateData = true;
+        }
+        const cs = serializeChannel(child, guild);
+        const cVoice =
+          child.type === ChannelType.GuildVoice || child.type === ChannelType.GuildStageVoice;
+        const cPrefix = cVoice ? '' : '#';
+        const cFlags = formatChannelFlags(cs);
+        const extra = [cs.typeLabel, `ID: ${cs.id}`, ...cFlags];
+        if (cs.overwrites.length > 0) {
+          extra.push(`${cs.overwrites.length} surcharge(s)`);
+        }
+        lines.push(`  - ${cPrefix}${cs.name} (${extra.join(', ')})`);
+      }
+    }
+  }
+
+  return {
+    text: lines.join('\n'),
+    containsPrivateData,
+  };
+}
+
+function formatRoleDetailLines(role, guild, member) {
+  const perms = extractPermissionNames(role.permissions);
+  const color =
+    role.hexColor && role.hexColor !== '#000000' ? role.hexColor.toUpperCase() : 'sans couleur';
+  const managedLabel = formatRoleManagedLabel(role);
+  const memberCount = typeof role.members?.size === 'number' ? role.members.size : null;
+
+  const lines = [];
+  lines.push(`## Détail du rôle : ${role.name} (ID : \`${role.id}\`)`);
+  const meta = [
+    `Couleur : \`${color}\``,
+    `Position : ${role.position ?? 0}`,
+    `Affiché séparément (hoist) : ${role.hoist ? 'Oui' : 'Non'}`,
+    `Mentionnable : ${role.mentionable ? 'Oui' : 'Non'}`,
+    `Géré : ${managedLabel}`,
+  ];
+  if (memberCount !== null) {
+    meta.push(`Membres en cache : ${memberCount}`);
+  }
+  lines.push(`- **Propriétés** : ${meta.join(' | ')}`);
+  lines.push(`- **Permissions (${perms.length})** : ${perms.length > 0 ? perms.join(', ') : 'Aucune'}`);
+
+  const matchedChannels = [];
+  let containsPrivateData = false;
+  const allChannels = sortChannelsInGroup(
+    toArray(guild.channels?.cache).filter(
+      (c) => !isThreadChannelType(c.type) && canMemberViewChannel(c, member, guild)
+    )
+  );
+
+  for (const ch of allChannels) {
+    const overwrites = extractOverwrites(ch, guild);
+    const roleOw = overwrites.find((ow) => ow.type === 'role' && ow.id === role.id);
+    if (!roleOw) continue;
+    if (!isChannelPubliclyVisible(ch, guild)) {
+      containsPrivateData = true;
+    }
+    const chPrefix =
+      ch.type === ChannelType.GuildCategory ||
+      ch.type === ChannelType.GuildVoice ||
+      ch.type === ChannelType.GuildStageVoice
+        ? ''
+        : '#';
+    const parts = [];
+    if (roleOw.allow.length > 0) parts.push('+' + roleOw.allow.join(', +'));
+    if (roleOw.deny.length > 0) parts.push('-' + roleOw.deny.join(', -'));
+    matchedChannels.push(`  - ${chPrefix}${ch.name} (ID: \`${ch.id}\`) : ${parts.join(' / ')}`);
+  }
+
+  lines.push(`- **Surcharges par salon visible (${matchedChannels.length})** :`);
+  if (matchedChannels.length === 0) {
+    lines.push('  - *(aucune surcharge spécifique dans les salons visibles)*');
+  } else {
+    lines.push(...matchedChannels.slice(0, 25));
+    if (matchedChannels.length > 25) {
+      lines.push(`  - *... (+${matchedChannels.length - 25} autre(s) salon(s))*`);
+    }
+  }
+
+  return {
+    text: lines.join('\n'),
+    containsPrivateData,
+  };
+}
+
+function formatCompactChannelBullet(channel, guild) {
+  const s = serializeChannel(channel, guild);
+  const isVoice =
+    channel.type === ChannelType.GuildVoice || channel.type === ChannelType.GuildStageVoice;
+  const prefix = isVoice ? '' : '#';
+  const flags = formatChannelFlags(s);
+  const meta = [s.typeLabel, `ID: ${s.id}`, ...flags];
+  let line = `- ${prefix}${s.name} (${meta.join(', ')})`;
+  if (s.topic) {
+    line += ` — Sujet : ${truncateCompactText(s.topic, 120)}`;
+  }
+  const ow = formatCompactOverwrites(s.overwrites, 6);
+  if (ow) {
+    line += ` | Overwrites : ${ow}`;
+  }
+  return line;
+}
+
+function formatCompactChannelsSection(guild, member) {
+  const allChannels = toArray(guild.channels?.cache);
+  const allCategories = allChannels
+    .filter((c) => c.type === ChannelType.GuildCategory)
+    .sort((a, b) => {
+      const posA = typeof a.rawPosition === 'number' ? a.rawPosition : a.position ?? 0;
+      const posB = typeof b.rawPosition === 'number' ? b.rawPosition : b.position ?? 0;
+      return posA - posB;
+    });
+
+  const visibleNonCategoryChannels = allChannels.filter(
+    (c) =>
+      c.type !== ChannelType.GuildCategory &&
+      !isThreadChannelType(c.type) &&
+      canMemberViewChannel(c, member, guild)
+  );
+
+  const visibleByParent = new Map();
+  const uncategorized = [];
+  for (const ch of visibleNonCategoryChannels) {
+    if (ch.parentId) {
+      if (!visibleByParent.has(ch.parentId)) visibleByParent.set(ch.parentId, []);
+      visibleByParent.get(ch.parentId).push(ch);
+    } else {
+      uncategorized.push(ch);
+    }
+  }
+
+  let containsPrivateData = false;
+  const lines = ['## Salons et catégories visibles'];
+  let visibleCategoryCount = 0;
+
+  for (const cat of allCategories) {
+    const children = sortChannelsInGroup(visibleByParent.get(cat.id) || []);
+    const catVisible = canMemberViewChannel(cat, member, guild);
+    if (!catVisible && children.length === 0) continue;
+    visibleCategoryCount += 1;
+
+    if (catVisible && !isChannelPubliclyVisible(cat, guild)) {
+      containsPrivateData = true;
+    }
+
+    const catOw = catVisible ? formatCompactOverwrites(extractOverwrites(cat, guild), 6) : null;
+    lines.push(`### Catégorie : ${cat.name} (ID : \`${cat.id}\`)${catOw ? ` — Overwrites : ${catOw}` : ''}`);
+    if (children.length === 0) {
+      lines.push('- *(aucun salon)*');
+    } else {
+      for (const ch of children) {
+        if (!isChannelPubliclyVisible(ch, guild)) {
+          containsPrivateData = true;
+        }
+        lines.push(formatCompactChannelBullet(ch, guild));
+      }
+    }
+  }
+
+  const sortedUncat = sortChannelsInGroup(uncategorized);
+  if (sortedUncat.length > 0) {
+    lines.push('### Sans catégorie');
+    for (const ch of sortedUncat) {
+      if (!isChannelPubliclyVisible(ch, guild)) {
+        containsPrivateData = true;
+      }
+      lines.push(formatCompactChannelBullet(ch, guild));
+    }
+  }
+
+  if (visibleCategoryCount === 0 && sortedUncat.length === 0) {
+    lines.push('*(aucun salon visible)*');
+  }
+
+  return {
+    text: lines.join('\n'),
+    containsPrivateData,
+  };
+}
+
+function formatCompactRolesSection(guild) {
+  const roles = toArray(guild.roles?.cache).sort(
+    (a, b) => (b.position ?? 0) - (a.position ?? 0)
+  );
+  const lines = [`## Rôles du serveur (${roles.length})`];
+
+  if (roles.length === 0) {
+    lines.push('*(aucun rôle)*');
+    return { text: lines.join('\n') };
+  }
+
+  for (const r of roles) {
+    const perms = extractPermissionNames(r.permissions);
+    const color =
+      r.hexColor && r.hexColor !== '#000000' ? r.hexColor.toUpperCase() : 'sans couleur';
+    const flags = [`pos ${r.position ?? 0}`, color];
+    if (r.hoist) flags.push('hoist');
+    if (r.mentionable) flags.push('mentionnable');
+    const managedLabel = formatRoleManagedLabel(r);
+    if (managedLabel !== 'Non') flags.push(`géré: ${managedLabel}`);
+
+    let permSummary = 'Aucune';
+    if (perms.includes('Administrator')) {
+      permSummary = `Administrator (+${Math.max(0, perms.length - 1)} autre(s))`;
+    } else if (perms.length > 0) {
+      permSummary =
+        perms.length > 12
+          ? `${perms.slice(0, 12).join(', ')} (+${perms.length - 12} autre(s))`
+          : perms.join(', ');
+    }
+
+    lines.push(`- **${r.name}** (ID : \`${r.id}\`, ${flags.join(', ')}) — Perms : ${permSummary}`);
+  }
+
+  return { text: lines.join('\n') };
+}
+
+async function buildAskServerContext({
+  guild,
+  member,
+  client = null,
+  channel = null,
+  role = null,
+  scope = null,
+  actionLogs = null,
+  auditSuggestions = null,
+} = {}) {
+  if (!guild) {
+    return { ok: false, error: 'Serveur Discord introuvable.' };
+  }
+
+  const rawScope = typeof scope === 'string' ? scope.trim().toLowerCase() : '';
+  const cleanScope = VALID_ASK_SERVER_SCOPES.has(rawScope) ? rawScope : null;
+
+  if (!channel && !role && !cleanScope) {
+    return { ok: false, error: 'Aucun paramètre serveur sélectionné.' };
+  }
+
+  const sections = [];
+  const labelParts = [];
+  const scopes = [];
+  let containsPrivateData = false;
+
+  if (channel) {
+    const resolvedChannel = guild.channels?.cache?.get?.(channel.id) || channel;
+    const threadParent = isThreadChannelType(resolvedChannel.type)
+      ? resolvedChannel.parent ||
+        (resolvedChannel.parentId ? guild.channels?.cache?.get?.(resolvedChannel.parentId) : null)
+      : null;
+    if (
+      !canMemberViewChannel(resolvedChannel, member, guild) ||
+      (threadParent && !canMemberViewChannel(threadParent, member, guild))
+    ) {
+      return {
+        ok: false,
+        error:
+          "Tu n'as pas la permission de voir ce salon : CIVIS ne peut pas importer ses paramètres.",
+      };
+    }
+    const detail = formatChannelDetailLines(resolvedChannel, guild, member);
+    if (detail.containsPrivateData) {
+      containsPrivateData = true;
+    }
+    sections.push(detail.text);
+    scopes.push('channel');
+    const isCat = resolvedChannel.type === ChannelType.GuildCategory;
+    labelParts.push(isCat ? `catégorie ${resolvedChannel.name}` : `salon #${resolvedChannel.name}`);
+  }
+
+  if (role) {
+    const resolvedRole = guild.roles?.cache?.get?.(role.id) || role;
+    const detail = formatRoleDetailLines(resolvedRole, guild, member);
+    if (detail.containsPrivateData) {
+      containsPrivateData = true;
+    }
+    sections.push(detail.text);
+    scopes.push('role');
+    labelParts.push(`rôle ${resolvedRole.name}`);
+  }
+
+  if (cleanScope === ASK_SERVER_SCOPES.SALONS) {
+    const chSection = formatCompactChannelsSection(guild, member);
+    if (chSection.containsPrivateData) containsPrivateData = true;
+    sections.push(chSection.text);
+    scopes.push(ASK_SERVER_SCOPES.SALONS);
+    labelParts.push('salons et catégories');
+  } else if (cleanScope === ASK_SERVER_SCOPES.ROLES) {
+    const roleSection = formatCompactRolesSection(guild);
+    sections.push(roleSection.text);
+    scopes.push(ASK_SERVER_SCOPES.ROLES);
+    labelParts.push('rôles et permissions');
+  } else if (cleanScope === ASK_SERVER_SCOPES.SALONS_ROLES) {
+    const chSection = formatCompactChannelsSection(guild, member);
+    if (chSection.containsPrivateData) containsPrivateData = true;
+    const roleSection = formatCompactRolesSection(guild);
+    sections.push(chSection.text, roleSection.text);
+    scopes.push(ASK_SERVER_SCOPES.SALONS_ROLES);
+    labelParts.push('salons et rôles');
+  } else if (cleanScope === ASK_SERVER_SCOPES.COMPLET) {
+    const data = await collectServerData({
+      guild,
+      member,
+      client,
+      actionLogs,
+      auditSuggestions,
+    });
+    const fullMarkdown = renderServerMarkdown(data, { includeAiGuide: false });
+
+    const visibleNonThreadChannels = toArray(guild.channels?.cache).filter(
+      (c) => !isThreadChannelType(c.type) && canMemberViewChannel(c, member, guild)
+    );
+    const hasPrivateChannels = visibleNonThreadChannels.some(
+      (c) => !isChannelPubliclyVisible(c, guild)
+    );
+    const hasPrivateThreads = Array.isArray(data.threads)
+      ? data.threads.some((t) => String(t.typeLabel || '').toLowerCase().includes('privé'))
+      : false;
+    const hasRestrictedModeration = Boolean(
+      (data.moderation?.automod?.items?.length || 0) > 0 ||
+        (data.moderation?.invites?.items?.length || 0) > 0 ||
+        (data.moderation?.webhooks?.items?.length || 0) > 0 ||
+        (data.moderation?.bans?.count || 0) > 0 ||
+        (data.civisConfig &&
+          (data.civisConfig.logs?.enabled || data.civisConfig.suggestions?.enabled))
+    );
+
+    if (hasPrivateChannels || hasPrivateThreads || hasRestrictedModeration) {
+      containsPrivateData = true;
+    }
+
+    sections.push(fullMarkdown);
+    scopes.push(ASK_SERVER_SCOPES.COMPLET);
+    labelParts.push('paramètres complets');
+  }
+
+  const header = `# Paramètres importés du serveur "${guild.name || 'Serveur'}" (ID : \`${guild.id || '—'}\`)`;
+  return {
+    ok: true,
+    label: `Contexte importé : ${labelParts.join(', ')}`,
+    text: [header, ...sections].join('\n\n').trim(),
+    containsPrivateData,
+    scopes,
+  };
+}
+
 module.exports = {
+  ASK_SERVER_SCOPES,
+  isChannelPubliclyVisible,
+  buildAskServerContext,
   resolveMemberAccess,
   canMemberViewChannel,
   sanitizeExportFilename,

@@ -61,6 +61,30 @@ const commandsData = [
       .addStringOption((opt) =>
         opt.setName('question').setDescription('Ta question').setRequired(true)
       )
+      .addStringOption((opt) =>
+        opt
+          .setName('serveur')
+          .setDescription('Importer des parametres du serveur a analyser (filtrés selon tes droits)')
+          .setRequired(false)
+          .addChoices(
+            { name: 'Salons et categories', value: 'salons' },
+            { name: 'Roles et permissions', value: 'roles' },
+            { name: 'Salons + Roles', value: 'salons_roles' },
+            { name: 'Parametres complets (selon tes droits)', value: 'complet' }
+          )
+      )
+      .addChannelOption((opt) =>
+        opt
+          .setName('salon')
+          .setDescription('Importer un salon ou une categorie specifique a analyser')
+          .setRequired(false)
+      )
+      .addRoleOption((opt) =>
+        opt
+          .setName('role')
+          .setDescription('Importer un role specifique (permissions et surcharges) a analyser')
+          .setRequired(false)
+      )
       .addAttachmentOption((opt) =>
         opt
           .setName('fichier')
@@ -835,6 +859,68 @@ async function handleInteraction(interaction) {
   }
 
   if (commandName === 'ask') {
+    const question = interaction.options.getString('question');
+    const rawServerScope =
+      typeof interaction.options?.getString === 'function'
+        ? interaction.options.getString('serveur')
+        : null;
+    const validAskScopes = Object.values(serverExport.ASK_SERVER_SCOPES);
+    const normalizedServerScope =
+      typeof rawServerScope === 'string' ? rawServerScope.trim().toLowerCase() : '';
+    const serverScope = validAskScopes.includes(normalizedServerScope)
+      ? normalizedServerScope
+      : null;
+    const selectedChannel =
+      typeof interaction.options?.getChannel === 'function'
+        ? interaction.options.getChannel('salon')
+        : null;
+    const selectedRole =
+      typeof interaction.options?.getRole === 'function'
+        ? interaction.options.getRole('role')
+        : null;
+    const hasServerImport = Boolean(serverScope || selectedChannel || selectedRole);
+
+    if (hasServerImport && !interaction.guild) {
+      return interaction.reply(
+        buildNoticePayload({
+          type: 'warning',
+          title: '🔒 Serveur requis',
+          description:
+            'Les options `serveur`, `salon` et `role` nécessitent que CIVIS soit installé sur ce serveur Discord.\n' +
+            '💡 Hors serveur, tu peux utiliser `/ask fichier:...` en joignant un fichier `.md` issu de `/export`.',
+          ephemeral: true,
+        })
+      );
+    }
+
+    if (selectedChannel && interaction.guild) {
+      const resolvedChannel =
+        interaction.guild.channels?.cache?.get?.(selectedChannel.id) || selectedChannel;
+      const threadParent =
+        resolvedChannel.type === ChannelType.PrivateThread ||
+        resolvedChannel.type === ChannelType.PublicThread ||
+        resolvedChannel.type === ChannelType.AnnouncementThread
+          ? resolvedChannel.parent ||
+            (resolvedChannel.parentId
+              ? interaction.guild.channels?.cache?.get?.(resolvedChannel.parentId)
+              : null)
+          : null;
+      if (
+        !serverExport.canMemberViewChannel(resolvedChannel, member, interaction.guild) ||
+        (threadParent && !serverExport.canMemberViewChannel(threadParent, member, interaction.guild))
+      ) {
+        return interaction.reply(
+          buildNoticePayload({
+            type: 'warning',
+            title: '🔒 Accès refusé au salon',
+            description:
+              "Tu n'as pas la permission de voir ce salon : CIVIS ne peut pas importer ses paramètres.",
+            ephemeral: true,
+          })
+        );
+      }
+    }
+
     const limit = rateLimit.acquire(user.id);
     if (!limit.ok) {
       return interaction.reply(
@@ -847,7 +933,6 @@ async function handleInteraction(interaction) {
       );
     }
 
-    const question = interaction.options.getString('question');
     const isPrivate =
       typeof interaction.options?.getBoolean === 'function' &&
       interaction.options.getBoolean('prive') === true;
@@ -877,6 +962,32 @@ async function handleInteraction(interaction) {
         attachmentContext = attRes;
       }
 
+      let serverContext = null;
+      if (hasServerImport) {
+        const ctxRes = await serverExport.buildAskServerContext({
+          guild: interaction.guild,
+          member,
+          client: interaction.client,
+          channel: selectedChannel,
+          role: selectedRole,
+          scope: serverScope,
+          actionLogs,
+          auditSuggestions,
+        });
+        if (!ctxRes.ok) {
+          await interaction.editReply(
+            buildNoticePayload({
+              type: 'warning',
+              title: '⚠️ Import serveur impossible',
+              description: ctxRes.error,
+              ephemeral: isPrivate,
+            })
+          );
+          return;
+        }
+        serverContext = ctxRes;
+      }
+
       const memoryKey = userApp.resolveChatMemoryKey({
         guild: interaction.guild,
         channelId,
@@ -889,6 +1000,7 @@ async function handleInteraction(interaction) {
       const result = await brain.processMessage({
         userText: question,
         attachmentContext,
+        serverContext,
         channelId: memoryKey,
         authorName: member?.displayName || user.globalName || user.username,
         authorId: user.id,
@@ -916,6 +1028,7 @@ async function handleInteraction(interaction) {
           actionOk: result.actionOk !== false,
           ephemeral: true,
           actionRows: [],
+          contextLabel: serverContext?.label || null,
         });
 
         const publicRedirectNotice = buildNoticePayload({
@@ -955,14 +1068,19 @@ async function handleInteraction(interaction) {
               : '🦊 CIVIS';
           const shareColor =
             result.usedTool === 'search_app_directory' ? COLORS.INFO : COLORS.PRIMARY;
+          const shareSubtitleParts = [];
+          if (result.usedTool) {
+            shareSubtitleParts.push(formatActionPill(result.usedTool, result.toolArgs));
+          }
+          if (serverContext?.label) {
+            shareSubtitleParts.push(`⚙️ ${serverContext.label}`);
+          }
           const share = userApp.registerShareableReply({
             requesterId: user.id,
             cardOptions: {
               color: shareColor,
               title: shareTitle,
-              subtitle: result.usedTool
-                ? formatActionPill(result.usedTool, result.toolArgs)
-                : null,
+              subtitle: shareSubtitleParts.length > 0 ? shareSubtitleParts.join(' • ') : null,
               sections: [String(result.content || '—')],
               notice: buildFallbackNotice(result.stats).trim() || null,
             },
@@ -982,6 +1100,7 @@ async function handleInteraction(interaction) {
             actionOk: result.actionOk !== false,
             ephemeral: isPrivate,
             actionRows,
+            contextLabel: serverContext?.label || null,
           })
         );
       }
