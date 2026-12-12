@@ -739,7 +739,7 @@ function buildAiInfoText(stats) {
 function formatTriggerLabel(trigger) {
   if (trigger === 'approval') return 'Confirmation bouton';
   if (trigger === 'approval_timeout') return 'Expiration approbation (auto-archivage)';
-  return 'Execution directe (/agent)';
+  return 'Execution directe';
 }
 
 function buildActionLogEmbed({

@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { registerCommands } = require('../src/discord/commands');
+const { registerCommands, handleInteraction } = require('../src/discord/commands');
 
 describe('Enregistrement des commandes slash (commands.js)', () => {
   it('enregistre les commandes globalement une seule fois et nettoie les commandes par serveur', async () => {
@@ -49,6 +49,9 @@ describe('Enregistrement des commandes slash (commands.js)', () => {
     assert.ok(Array.isArray(globalCalls[0]) && globalCalls[0].length > 0);
     const names = globalCalls[0].map((c) => c.name);
     assert.equal(new Set(names).size, names.length);
+    assert.ok(names.includes('ask'), 'La commande /ask doit etre enregistree');
+    assert.ok(names.includes('plan'), 'La commande /plan doit etre enregistree');
+    assert.ok(!names.includes('agent'), 'La commande /agent ne doit plus etre enregistree');
     assert.ok(names.includes('export'), 'La commande /export doit etre enregistree');
     assert.ok(names.includes('import'), 'La commande /import doit etre enregistree');
     assert.ok(names.includes('brouillon'), 'La commande /brouillon doit etre enregistree');
@@ -73,5 +76,34 @@ describe('Enregistrement des commandes slash (commands.js)', () => {
       { guild: 'guild-1', data: [] },
       { guild: 'guild-2', data: [] },
     ]);
+  });
+
+  it('ignore une interaction slash /agent desormais supprimee', async () => {
+    let replied = false;
+    let deferred = false;
+    await handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => false,
+      isStringSelectMenu: () => false,
+      isChannelSelectMenu: () => false,
+      isMessageContextMenuCommand: () => false,
+      isChatInputCommand: () => true,
+      commandName: 'agent',
+      guild: { id: 'guild-1' },
+      channel: { id: 'chan-1' },
+      channelId: 'chan-1',
+      user: { id: 'u-1', username: 'Tester' },
+      member: null,
+      options: { getString: () => 'cree un salon' },
+      reply: async () => {
+        replied = true;
+      },
+      deferReply: async () => {
+        deferred = true;
+      },
+    });
+
+    assert.equal(replied, false);
+    assert.equal(deferred, false);
   });
 });

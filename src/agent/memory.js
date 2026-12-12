@@ -6,7 +6,7 @@ const MAX_ACTION_KEYS = 1000;
 // Map : channelId -> tableau de { role, content, authorName, authorId }
 const memory = new Map();
 
-// Memoire isolee par couple (channelId, authorId) pour les modes d'action (/agent, /plan)
+// Memoire isolee par couple (channelId, authorId) pour les modes d'action (/plan)
 const actionMemory = new Map();
 
 function setBoundedMap(map, key, value, maxSize) {

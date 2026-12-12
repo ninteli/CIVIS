@@ -11,14 +11,14 @@ Ce document présente les prochaines évolutions planifiées pour **CIVIS**, ré
 Objectif : enrichir `/ask` pour en faire le point d'entrée principal (en remplaçant `/agent`), permettre la personnalisation du bot par serveur, et intégrer de nouveaux outils IA (détection Pangram et génération d'images).
 
 ### 1. Statut Discord `CIVIS - v1.3.0` (avec suffixe snapshot)
-- [ ] Mettre à jour le formatage du statut dans `src/version.js` (`formatStatusText`) pour afficher `CIVIS - v<version>` tout en conservant le suffixe `-snapshot.YYYYMMDD.<N>`.
-- [ ] Passer la version de base à `1.3.0` lors de la sortie de la version.
-- [ ] Mettre à jour les tests unitaires de versioning.
+- [x] Mettre à jour le formatage du statut dans `src/version.js` (`formatStatusText`) pour afficher `CIVIS - v<version>` tout en conservant le suffixe `-snapshot.YYYYMMDD.<N>`.
+- [x] Passer la version de base à `1.3.0` lors de la sortie de la version.
+- [x] Mettre à jour les tests unitaires de versioning.
 
 ### 2. Suppression de la commande `/agent`
-- [ ] Retirer la slash command `/agent` de `src/discord/commands.js` et de la documentation (`README.md`).
-- [ ] Recentrer les actions serveur sur `/plan` et le nouveau bouton **Préparer le plan** depuis `/ask`.
-- [ ] Nettoyer le code mort lié uniquement à `/agent` tout en préservant les modules partagés (`brain.js`, `tools.js`, `approvals.js`, `planner.js`) et adapter la suite de tests.
+- [x] Retirer la slash command `/agent` de `src/discord/commands.js` et de la documentation (`README.md`).
+- [x] Recentrer les actions serveur sur `/plan` et le nouveau bouton **Préparer le plan** depuis `/ask`.
+- [x] Nettoyer le code mort lié uniquement à `/agent` tout en préservant les modules partagés (`brain.js`, `tools.js`, `approvals.js`, `planner.js`) et adapter la suite de tests.
 
 ### 3. Import de paramètres serveur dans `/ask`
 - [ ] Permettre d'importer des éléments du serveur directement dans `/ask` (salons, rôles, contexte serveur) afin de les faire analyser par l'IA.

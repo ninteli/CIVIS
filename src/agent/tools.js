@@ -61,7 +61,7 @@ const readTools = [
   searchAppDirectoryTool,
 ];
 
-// Outils d'ACTION (pour /agent)
+// Outils d'ACTION (pour /plan et l'execution d'actions serveur)
 const actionTools = [
   {
     name: 'create_channel',

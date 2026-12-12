@@ -101,15 +101,6 @@ const commandsData = [
 
   withUserAppSupport(
     new SlashCommandBuilder()
-      .setName('agent')
-      .setDescription('Demande une action a CIVIS (creer un salon, etc.)')
-      .addStringOption((opt) =>
-        opt.setName('demande').setDescription('Ta demande d action').setRequired(true)
-      )
-  ).toJSON(),
-
-  withUserAppSupport(
-    new SlashCommandBuilder()
       .setName('plan')
       .setDescription('Planifie et execute une configuration multi-etapes du serveur')
       .addStringOption((opt) =>
@@ -843,14 +834,7 @@ async function handleInteraction(interaction) {
     return;
   }
 
-  if (commandName === 'ask' || commandName === 'agent') {
-    const isAgent = commandName === 'agent';
-    if (isAgent && !interaction.guild) {
-      return interaction.reply(
-        userApp.buildServerRequiredPayload({ commandName: 'agent', interaction })
-      );
-    }
-
+  if (commandName === 'ask') {
     const limit = rateLimit.acquire(user.id);
     if (!limit.ok) {
       return interaction.reply(
@@ -863,15 +847,12 @@ async function handleInteraction(interaction) {
       );
     }
 
-    const question = isAgent
-      ? interaction.options.getString('demande')
-      : interaction.options.getString('question');
+    const question = interaction.options.getString('question');
     const isPrivate =
-      !isAgent &&
       typeof interaction.options?.getBoolean === 'function' &&
       interaction.options.getBoolean('prive') === true;
     const attachment =
-      !isAgent && typeof interaction.options?.getAttachment === 'function'
+      typeof interaction.options?.getAttachment === 'function'
         ? interaction.options.getAttachment('fichier')
         : null;
     const channelId = interaction.channelId || channel?.id || null;
@@ -896,15 +877,13 @@ async function handleInteraction(interaction) {
         attachmentContext = attRes;
       }
 
-      const memoryKey = isAgent
-        ? channelId
-        : userApp.resolveChatMemoryKey({
-            guild: interaction.guild,
-            channelId,
-            userId: user.id,
-            context: interaction.context,
-            isPrivate,
-          });
+      const memoryKey = userApp.resolveChatMemoryKey({
+        guild: interaction.guild,
+        channelId,
+        userId: user.id,
+        context: interaction.context,
+        isPrivate,
+      });
       const isDebug = Boolean(interaction.guild && channelId && debug.isEnabled(channelId));
 
       const result = await brain.processMessage({
@@ -916,25 +895,11 @@ async function handleInteraction(interaction) {
         guild: interaction.guild || null,
         member: member || null,
         client: interaction.client,
-        mode: isAgent ? 'agent' : 'chat',
+        mode: 'chat',
         isPrivate,
       });
 
-      if (result.needsApproval) {
-        await approvals.createApprovalRequest({
-          interaction,
-          channel,
-          guild: interaction.guild,
-          requester: user,
-          approval: result.approval,
-          stats: result.stats,
-          isDebug,
-        });
-        return;
-      }
-
-      const autoPrivateSwitch =
-        !isAgent && !isPrivate && Boolean(interaction.guild && result.containsPrivateData);
+      const autoPrivateSwitch = !isPrivate && Boolean(interaction.guild && result.containsPrivateData);
 
       if (autoPrivateSwitch) {
         const privateNoticeContent =
@@ -1013,61 +978,12 @@ async function handleInteraction(interaction) {
             stats: result.stats,
             question,
             isDebug,
-            mode: isAgent ? 'agent' : 'chat',
+            mode: 'chat',
             actionOk: result.actionOk !== false,
             ephemeral: isPrivate,
             actionRows,
           })
         );
-      }
-
-      if (isAgent && result.usedTool) {
-        if (
-          result.actionOk === false &&
-          String(result.actionError || result.content || '').includes('🛡️')
-        ) {
-          await actionLogs.logSecurityAlert({
-            guild: interaction.guild,
-            client: interaction.client,
-            actorId: user.id,
-            channelId,
-            title: '🛡️ Tentative sur salon protege bloquee (/agent)',
-            reason: result.actionError || result.content,
-            details: `Outil : ${result.usedTool}`,
-          });
-        } else if (result.actionOk !== false) {
-          const burst = antiNuke.recordBurstActivity(interaction.guild, member, {
-            toolName: result.usedTool,
-          });
-          if (burst.blocked) {
-            await actionLogs.logSecurityAlert({
-              guild: interaction.guild,
-              client: interaction.client,
-              actorId: user.id,
-              channelId,
-              title: '🚨 Anti-Rafale declenche (/agent)',
-              reason: burst.reason,
-              details: `Dernier outil : ${result.usedTool}`,
-              lockedMinutes: 10,
-            });
-          }
-        }
-
-        await actionLogs.logAction({
-          guild: interaction.guild,
-          client: interaction.client,
-          trigger: 'direct',
-          ok: result.actionOk !== false,
-          toolName: result.usedTool,
-          args: result.toolArgs,
-          result: result.actionResult ?? result.content,
-          error: result.actionError || null,
-          requesterId: user.id,
-          executorId: user.id,
-          channelId,
-          userText: question,
-          stats: result.stats,
-        });
       }
     } catch (err) {
       console.error('[ask] Erreur :', err);

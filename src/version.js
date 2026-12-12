@@ -53,7 +53,7 @@ function formatSnapshotVersion(baseVersion, dateStr, build) {
 function formatStatusText(version) {
   const raw = typeof version === 'string' ? version.trim().replace(/^v+/i, '') : '';
   const clean = raw || '1.0.0';
-  return ('v' + clean).slice(0, 128);
+  return ('CIVIS - v' + clean).slice(0, 128);
 }
 
 function canonicalizeJson(value) {

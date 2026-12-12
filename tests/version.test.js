@@ -269,8 +269,18 @@ describe('Systeme de Snapshot de version et statut Discord', () => {
     });
 
     const explicit = applyVersionPresence(mockClient, '1.2.3-snapshot.20261128.4');
-    assert.equal(explicit, 'v1.2.3-snapshot.20261128.4');
-    assert.equal(presences[1].activities[0].state, 'v1.2.3-snapshot.20261128.4');
+    assert.equal(explicit, 'CIVIS - v1.2.3-snapshot.20261128.4');
+    assert.equal(presences[1].activities[0].state, 'CIVIS - v1.2.3-snapshot.20261128.4');
+
+    assert.equal(versionManager.formatStatusText('1.3.0'), 'CIVIS - v1.3.0');
+    assert.equal(
+      versionManager.formatStatusText('1.3.0-snapshot.20261212.1'),
+      'CIVIS - v1.3.0-snapshot.20261212.1'
+    );
+    assert.equal(versionManager.formatStatusText('v1.3.0'), 'CIVIS - v1.3.0');
+    assert.equal(versionManager.formatStatusText(''), 'CIVIS - v1.0.0');
+    assert.equal(versionManager.formatStatusText('1.3.0-' + 'x'.repeat(200)).length, 128);
+    assert.equal(versionManager.getCurrentVersionInfo().baseVersion, '1.3.0');
 
     // Client minimal sans setPresence ne doit pas jeter d erreur
     assert.equal(applyVersionPresence({ user: { id: 'minimal' } }, '1.0.0'), null);

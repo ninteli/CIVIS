@@ -123,7 +123,7 @@ function registerEvents(client) {
           type: 'primary',
           title: '🦊 CIVIS',
           description:
-            'Oui ? Tu voulais me dire quelque chose ?\n> Utilise `/ask`, `/agent` ou `/plan`, ou pose directement ta question en me mentionnant.',
+            'Oui ? Tu voulais me dire quelque chose ?\n> Utilise `/ask` ou `/plan`, ou pose directement ta question en me mentionnant.',
         })
       );
     }

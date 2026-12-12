@@ -47,7 +47,6 @@ afterEach(() => {
 describe('Mode User App CIVIS (commandes, menus contextuels, MP et atelier hors-ligne)', () => {
   it('1. Commandes serveur sans guild affichent la carte Alpha fermee (Discord + GitHub) en V2 ephemere', async () => {
     const serverOnlyCommands = [
-      { name: 'agent', opts: { getString: () => 'cree un salon' } },
       { name: 'plan', opts: { getString: () => 'cree une categorie' } },
       { name: 'export', opts: { getBoolean: () => null } },
       { name: 'import', opts: { getAttachment: () => null, getString: () => '{}' } },

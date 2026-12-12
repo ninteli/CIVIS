@@ -85,7 +85,7 @@ function buildSystemPrompt(mode, { hasGuild = true } = {}) {
     '## Regles\n' +
     '- Reponds naturellement en francais en mode conversation.\n' +
     '- Si l utilisateur demande la liste des salons/roles, les evenements planifies, les regles AutoMod, la configuration de l Onboarding / Salons et roles, l Ecran de bienvenue ou de rechercher des bots/applications Discord (App Directory), reponds UNIQUEMENT en JSON : {"tool": "list_channels", "args": {}}, {"tool": "list_roles", "args": {}}, {"tool": "list_events", "args": {}}, {"tool": "list_automod_rules", "args": {}}, {"tool": "get_onboarding", "args": {}}, {"tool": "get_welcome_screen", "args": {}} ou {"tool": "search_app_directory", "args": {"query": "..."}}.\n' +
-    '- Tu ne peux PAS creer, modifier, archiver ou supprimer en mode conversation : indique d utiliser /agent.\n' +
+    '- Tu ne peux PAS creer, modifier, archiver ou supprimer en mode conversation : indique d utiliser /plan.\n' +
     '- N invente jamais d outil et ne pretends jamais avoir fait une action.'
   );
 }
