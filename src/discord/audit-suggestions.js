@@ -6,6 +6,8 @@ const { AuditLogEvent, ChannelType, PermissionFlagsBits, PermissionsBitField } =
 const debug = require('../agent/debug');
 const planner = require('../agent/planner');
 const { normalizeKey, getChannelTypeLabel } = require('../agent/channel-types');
+const { getTriggerTypeLabel } = require('../agent/automod');
+const { getEventEntityTypeLabel, getEventStatusLabel } = require('../agent/scheduled-events');
 const actionLogs = require('./action-logs');
 const plans = require('./plans');
 
@@ -22,6 +24,17 @@ const WATCHED_AUDIT_ACTIONS = new Set([
   AuditLogEvent.RoleCreate,
   AuditLogEvent.RoleUpdate,
   AuditLogEvent.RoleDelete,
+  AuditLogEvent.OnboardingCreate,
+  AuditLogEvent.OnboardingUpdate,
+  AuditLogEvent.OnboardingPromptCreate,
+  AuditLogEvent.OnboardingPromptUpdate,
+  AuditLogEvent.OnboardingPromptDelete,
+  AuditLogEvent.AutoModerationRuleCreate,
+  AuditLogEvent.AutoModerationRuleUpdate,
+  AuditLogEvent.AutoModerationRuleDelete,
+  AuditLogEvent.GuildScheduledEventCreate,
+  AuditLogEvent.GuildScheduledEventUpdate,
+  AuditLogEvent.GuildScheduledEventDelete,
 ]);
 
 const DEFAULT_DEBOUNCE_MS = 6000;
@@ -260,6 +273,66 @@ function formatChangeDetails(entry, guild) {
       details.push('permissions globales modifiees');
     } else if (key === 'allow' || key === 'deny') {
       details.push(`${key} mis a jour`);
+    } else if (key === 'enabled') {
+      details.push(`active: ${ch.new ? 'oui' : 'non'}`);
+    } else if (key === 'mode') {
+      details.push(`mode: ${ch.new === 1 ? 'avance' : 'defaut'}`);
+    } else if (key === 'default_channel_ids') {
+      details.push(
+        `salons par defaut: ${Array.isArray(ch.new) ? ch.new.length + ' salon(s)' : 'mis a jour'}`
+      );
+    } else if (key === 'title') {
+      const titleVal = ch.new ?? ch.old;
+      if (titleVal) {
+        details.push(`titre: "${sanitizeAuditText(titleVal, 60)}"`);
+      }
+    } else if (key === 'in_onboarding') {
+      details.push(`affichage accueil: ${ch.new ? 'oui' : 'non'}`);
+    } else if (key === 'single_select') {
+      details.push(`choix unique: ${ch.new ? 'oui' : 'non'}`);
+    } else if (key === 'required') {
+      details.push(`obligatoire: ${ch.new ? 'oui' : 'non'}`);
+    } else if (key === 'options') {
+      details.push(
+        `options: ${Array.isArray(ch.new) ? ch.new.length + ' option(s)' : 'mises a jour'}`
+      );
+    } else if (key === 'trigger_type' && ch.new !== undefined) {
+      details.push(`declencheur: ${getTriggerTypeLabel(ch.new)}`);
+    } else if (key === 'actions') {
+      details.push(
+        `actions: ${Array.isArray(ch.new) ? ch.new.length + ' action(s)' : 'mises a jour'}`
+      );
+    } else if (key === 'exempt_roles') {
+      details.push(
+        `roles exemptes: ${Array.isArray(ch.new) ? ch.new.length : 'mis a jour'}`
+      );
+    } else if (key === 'exempt_channels') {
+      details.push(
+        `salons exemptes: ${Array.isArray(ch.new) ? ch.new.length : 'mis a jour'}`
+      );
+    } else if (key === 'location') {
+      details.push(
+        ch.new ? `lieu -> "${sanitizeAuditText(ch.new, 60)}"` : 'lieu efface'
+      );
+    } else if (key === 'description') {
+      details.push(ch.new ? 'description mise a jour' : 'description effacee');
+    } else if (key === 'scheduled_start_time' && ch.new !== undefined) {
+      details.push(`debut: ${sanitizeAuditText(ch.new, 32)}`);
+    } else if (key === 'scheduled_end_time') {
+      details.push(ch.new ? `fin: ${sanitizeAuditText(ch.new, 32)}` : 'fin retiree');
+    } else if (key === 'entity_type' && ch.new !== undefined) {
+      details.push(`type de lieu: ${getEventEntityTypeLabel(ch.new)}`);
+    } else if (key === 'channel_id') {
+      const evChan = ch.new ? guild?.channels?.cache?.get?.(ch.new) : null;
+      details.push(
+        evChan
+          ? `salon -> #${sanitizeAuditText(evChan.name, 60)}`
+          : ch.new
+            ? 'salon associe modifie'
+            : 'salon dissocie'
+      );
+    } else if (key === 'status' && ch.new !== undefined) {
+      details.push(`statut: ${getEventStatusLabel(ch.new)}`);
     }
   }
 
@@ -290,6 +363,28 @@ function getAuditActionLabel(action, isCategory) {
       return 'Modification de role';
     case AuditLogEvent.RoleDelete:
       return 'Suppression de role';
+    case AuditLogEvent.OnboardingCreate:
+      return 'Configuration initiale de l Onboarding';
+    case AuditLogEvent.OnboardingUpdate:
+      return 'Mise a jour de l Onboarding';
+    case AuditLogEvent.OnboardingPromptCreate:
+      return 'Creation de question Onboarding';
+    case AuditLogEvent.OnboardingPromptUpdate:
+      return 'Modification de question Onboarding';
+    case AuditLogEvent.OnboardingPromptDelete:
+      return 'Suppression de question Onboarding';
+    case AuditLogEvent.AutoModerationRuleCreate:
+      return 'Creation de regle AutoMod';
+    case AuditLogEvent.AutoModerationRuleUpdate:
+      return 'Modification de regle AutoMod';
+    case AuditLogEvent.AutoModerationRuleDelete:
+      return 'Suppression de regle AutoMod';
+    case AuditLogEvent.GuildScheduledEventCreate:
+      return 'Creation d evenement';
+    case AuditLogEvent.GuildScheduledEventUpdate:
+      return 'Modification d evenement';
+    case AuditLogEvent.GuildScheduledEventDelete:
+      return 'Suppression d evenement';
     default:
       return 'Modification serveur';
   }
@@ -303,9 +398,128 @@ function isRoleAction(action) {
   );
 }
 
+function isOnboardingPromptAction(action) {
+  return (
+    action === AuditLogEvent.OnboardingPromptCreate ||
+    action === AuditLogEvent.OnboardingPromptUpdate ||
+    action === AuditLogEvent.OnboardingPromptDelete
+  );
+}
+
+function isOnboardingAction(action) {
+  return (
+    action === AuditLogEvent.OnboardingCreate ||
+    action === AuditLogEvent.OnboardingUpdate ||
+    isOnboardingPromptAction(action)
+  );
+}
+
+function isAutoModAction(action) {
+  return (
+    action === AuditLogEvent.AutoModerationRuleCreate ||
+    action === AuditLogEvent.AutoModerationRuleUpdate ||
+    action === AuditLogEvent.AutoModerationRuleDelete
+  );
+}
+
+function isScheduledEventAction(action) {
+  return (
+    action === AuditLogEvent.GuildScheduledEventCreate ||
+    action === AuditLogEvent.GuildScheduledEventUpdate ||
+    action === AuditLogEvent.GuildScheduledEventDelete
+  );
+}
+
 function describeAuditEntry(entry, guild) {
   const action = entry?.action;
   const targetId = entry?.targetId || entry?.target?.id || null;
+
+  if (isScheduledEventAction(action)) {
+    const cachedEvent = guild?.scheduledEvents?.cache?.get?.(targetId) || null;
+    const nameChange = findChangeValue(entry?.changes, 'name');
+    const rawName =
+      cachedEvent?.name ||
+      entry?.target?.name ||
+      nameChange?.new ||
+      nameChange?.old ||
+      (targetId ? `id:${targetId}` : 'evenement');
+    const targetName = sanitizeAuditText(rawName, 100) || 'evenement';
+    const actionLabel = getAuditActionLabel(action, false);
+    const changeDetails = formatChangeDetails(entry, guild);
+    const summaryLine =
+      `${actionLabel} : evenement "${targetName}"` +
+      (changeDetails.length > 0 ? ` [${changeDetails.join(', ')}]` : '');
+
+    return {
+      action,
+      actionLabel,
+      targetId,
+      targetName,
+      isCategory: false,
+      isScheduledEvent: true,
+      summaryLine,
+      executorId: entry?.executorId || entry?.executor?.id || null,
+    };
+  }
+
+  if (isAutoModAction(action)) {
+    const cachedRule = guild?.autoModerationRules?.cache?.get?.(targetId) || null;
+    const nameChange = findChangeValue(entry?.changes, 'name');
+    const rawName =
+      cachedRule?.name ||
+      entry?.target?.name ||
+      nameChange?.new ||
+      nameChange?.old ||
+      (targetId ? `id:${targetId}` : 'regle AutoMod');
+    const targetName = sanitizeAuditText(rawName, 100) || 'regle AutoMod';
+    const actionLabel = getAuditActionLabel(action, false);
+    const changeDetails = formatChangeDetails(entry, guild);
+    const summaryLine =
+      `${actionLabel} : regle "${targetName}"` +
+      (changeDetails.length > 0 ? ` [${changeDetails.join(', ')}]` : '');
+
+    return {
+      action,
+      actionLabel,
+      targetId,
+      targetName,
+      isCategory: false,
+      isAutoMod: true,
+      summaryLine,
+      executorId: entry?.executorId || entry?.executor?.id || null,
+    };
+  }
+
+  if (isOnboardingAction(action)) {
+    const isPrompt = isOnboardingPromptAction(action);
+    const titleChange = findChangeValue(entry?.changes, 'title');
+    const rawName = isPrompt
+      ? entry?.target?.title ||
+        entry?.target?.name ||
+        titleChange?.new ||
+        titleChange?.old ||
+        (targetId ? `id:${targetId}` : 'question')
+      : guild?.name || 'serveur';
+    const targetName = sanitizeAuditText(rawName, 100) || (isPrompt ? 'question' : 'serveur');
+    const actionLabel = getAuditActionLabel(action, false);
+    const prefix = isPrompt ? `question "${targetName}"` : `serveur "${targetName}"`;
+    const changeDetails = formatChangeDetails(entry, guild);
+    const summaryLine =
+      `${actionLabel} : ${prefix}` +
+      (changeDetails.length > 0 ? ` [${changeDetails.join(', ')}]` : '');
+
+    return {
+      action,
+      actionLabel,
+      targetId,
+      targetName,
+      isCategory: false,
+      isOnboarding: true,
+      summaryLine,
+      executorId: entry?.executorId || entry?.executor?.id || null,
+    };
+  }
+
   const cachedTarget = isRoleAction(action)
     ? guild?.roles?.cache?.get?.(targetId)
     : guild?.channels?.cache?.get?.(targetId);
@@ -583,6 +797,7 @@ function createAuditSuggestionsManager({
         guild,
         member: effectiveMember,
         authorId: executorId,
+        userConfig: null,
       });
 
       if (!planRes || !planRes.ok || !planRes.suggest || !planRes.plan?.steps?.length) {

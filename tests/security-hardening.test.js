@@ -1134,38 +1134,38 @@ describe('Durcissement securite CIVIS', () => {
     assert.equal(streamRes.content, 'fallback-ok');
     assert.equal(streamRes.stats.source, 'local_fallback');
 
-    // Rate limit sur /apikey
+    // Rate limit sur /apikey (bouton Tester du panel)
     const userObj = { id: 'u-rl-apikey', username: 'RL' };
     const replies1 = [];
     const origTest = llm.verifyAndResolveModel;
     try {
-      // Premier appel test sans cle -> rapide, puis 2e appel immediat bloque par cooldown
+      // Premier appel bouton test sans cle -> rapide, puis 2e appel immediat bloque par cooldown
       await handleInteraction({
-        isButton: () => false,
+        isButton: () => true,
+        isStringSelectMenu: () => false,
         isModalSubmit: () => false,
-        isChatInputCommand: () => true,
-        commandName: 'apikey',
+        isChatInputCommand: () => false,
+        customId: 'apikey:btn:test',
         guild: null,
         channel: { id: 'c-1' },
         user: userObj,
         member: null,
-        options: { getSubcommand: () => 'test' },
-        deferReply: async () => {},
+        deferUpdate: async () => {},
         editReply: async (p) => replies1.push(p),
         reply: async (p) => replies1.push(p),
       });
       const replies2 = [];
       await handleInteraction({
-        isButton: () => false,
+        isButton: () => true,
+        isStringSelectMenu: () => false,
         isModalSubmit: () => false,
-        isChatInputCommand: () => true,
-        commandName: 'apikey',
+        isChatInputCommand: () => false,
+        customId: 'apikey:btn:test',
         guild: null,
         channel: { id: 'c-1' },
         user: userObj,
         member: null,
-        options: { getSubcommand: () => 'test' },
-        deferReply: async () => {},
+        deferUpdate: async () => {},
         editReply: async (p) => replies2.push(p),
         reply: async (p) => replies2.push(p),
       });

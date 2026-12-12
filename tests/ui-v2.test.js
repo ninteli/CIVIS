@@ -272,7 +272,7 @@ describe('Interface Components V2 (ui-v2.js, format.js, events.js, commands.js)'
     }
   });
 
-  it('/ping et /apikey status repondent en Components V2 ephemeres', async () => {
+  it('/ping et /apikey repondent en Components V2 ephemeres', async () => {
     let pingReply = null;
     await handleInteraction({
       isButton: () => false,
@@ -298,19 +298,22 @@ describe('Interface Components V2 (ui-v2.js, format.js, events.js, commands.js)'
       let statusReply = null;
       await handleInteraction({
         isButton: () => false,
+        isStringSelectMenu: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => true,
-        commandName: 'apikey',
+        commandName: 'set',
+        options: { getSubcommand: () => 'apikey' },
         channel: { id: 'c-1' },
         user: { id: 'u-status-none' },
         member: null,
-        options: { getSubcommand: () => 'status' },
         reply: async (p) => {
           statusReply = p;
         },
       });
       assertValidV2Payload(statusReply, { ephemeral: true });
       assert.match(uiV2.extractV2Text(statusReply), /IA locale gratuite/);
+      const buttons = uiV2.extractV2Buttons(statusReply);
+      assert.ok(buttons.some((b) => b.custom_id === 'apikey:btn:configure'));
     } finally {
       userKeys.getUserStatus = origGetStatus;
     }

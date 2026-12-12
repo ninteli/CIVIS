@@ -6,6 +6,8 @@ const PERMISSION_LABELS = {
   ManageGuild: 'Gerer le serveur',
   Administrator: 'Administrateur',
   ManageMessages: 'Gerer les messages',
+  ManageEvents: 'Gerer les evenements',
+  CreateEvents: 'Creer des evenements',
   KickMembers: 'Expulser des membres',
   BanMembers: 'Bannir des membres',
   ModerateMembers: 'Exclure temporairement des membres',

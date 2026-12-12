@@ -16,6 +16,25 @@ const {
 } = require('discord.js');
 const { getChannelTypeLabel, isSpoilerChannel } = require('../agent/channel-types');
 const { isGuildOwner, hasPermission } = require('../agent/permissions');
+const {
+  isCommunityGuild,
+  isResourceChannel,
+  serializeOnboardingSnapshot,
+  serializeWelcomeScreenSnapshot,
+  diagnoseOnboardingCompliance,
+  getOnboardingModeLabel,
+  getPromptTypeLabel,
+  formatEmojiDisplay,
+} = require('../agent/onboarding');
+const {
+  serializeAutoModRuleSnapshot,
+  formatCompactTriggerSummary,
+  isArchivedAutoModRule,
+  getTriggerTypeKey,
+  getEventTypeLabel,
+  getPresetKey,
+  getPresetLabel,
+} = require('../agent/automod');
 const { buildAiJsonGuideMarkdown } = require('./plan-import');
 
 const VERIFICATION_LABELS = {
@@ -107,6 +126,31 @@ function escapeMdCell(value) {
   const str = String(value ?? '').trim();
   if (!str) return '—';
   return str.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+function formatMdInlineCode(value) {
+  const str = String(value ?? '').replace(/\r?\n/g, ' ');
+  let maxRun = 0;
+  for (const m of str.matchAll(/`+/g)) {
+    if (m[0].length > maxRun) maxRun = m[0].length;
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPad = str.startsWith('`') || str.endsWith('`');
+  return needsPad ? `${fence} ${str} ${fence}` : `${fence}${str}${fence}`;
+}
+
+function formatTimeoutDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  if (seconds % 86400 === 0) {
+    return `\`${seconds}s\` (${seconds / 86400} j)`;
+  }
+  if (seconds % 3600 === 0) {
+    return `\`${seconds}s\` (${seconds / 3600} h)`;
+  }
+  if (seconds % 60 === 0) {
+    return `\`${seconds}s\` (${seconds / 60} min)`;
+  }
+  return `\`${seconds}s\``;
 }
 
 function formatIsoDate(value) {
@@ -273,6 +317,7 @@ function serializeChannel(channel, guild) {
     nsfw: Boolean(channel.nsfw),
     rateLimitPerUser: Number(channel.rateLimitPerUser) || 0,
     spoiler: isSpoilerChannel(channel),
+    isResourceChannel: isResourceChannel(channel),
     permissionsLocked: channel.permissionsLocked === true,
     bitrate: typeof channel.bitrate === 'number' ? channel.bitrate : null,
     userLimit: typeof channel.userLimit === 'number' ? channel.userLimit : null,
@@ -516,6 +561,10 @@ async function collectServerData({
         name: ev.name,
         status: EVENT_STATUS_LABELS[ev.status] || String(ev.status ?? '—'),
         scheduledStartAt: formatIsoDate(ev.scheduledStartAt || ev.scheduledStartTimestamp),
+        scheduledEndAt:
+          ev.scheduledEndAt || ev.scheduledEndTimestamp
+            ? formatIsoDate(ev.scheduledEndAt || ev.scheduledEndTimestamp)
+            : null,
         location,
         userCount: typeof ev.userCount === 'number' ? ev.userCount : null,
         description: ev.description || null,
@@ -537,6 +586,7 @@ async function collectServerData({
       const res = await safeFetch(() => guild.autoModerationRules.fetch());
       if (res.ok) {
         const rules = toArray(res.data).map((rule) => {
+          const snap = serializeAutoModRuleSnapshot(rule);
           const actions = (Array.isArray(rule.actions) ? rule.actions : []).map((a) => {
             const base = AUTOMOD_ACTION_LABELS[a.type] || `Action(${a.type})`;
             if (a.type === AutoModerationActionType.SendAlertMessage && a.metadata?.channelId) {
@@ -544,15 +594,155 @@ async function collectServerData({
               if (alertCh && canMemberViewChannel(alertCh, member, guild)) {
                 return `${base} (#${alertCh.name})`;
               }
+            } else if (
+              a.type === AutoModerationActionType.Timeout &&
+              a.metadata?.durationSeconds
+            ) {
+              return `${base} (${a.metadata.durationSeconds}s)`;
+            } else if (a.metadata?.customMessage) {
+              return `${base} (message personnalisé)`;
             }
             return base;
           });
+
+          const detailsParts = [];
+          const trigSummary = formatCompactTriggerSummary(snap);
+          if (trigSummary) detailsParts.push(trigSummary);
+          if (snap.exemptRoles.length > 0) {
+            const roleNames = snap.exemptRoles
+              .map((rId) => guild.roles?.cache?.get?.(rId)?.name || rId)
+              .slice(0, 5);
+            detailsParts.push(
+              `rôles ex.: ${roleNames.join(', ')}${snap.exemptRoles.length > 5 ? ` (+${snap.exemptRoles.length - 5})` : ''}`
+            );
+          }
+          if (snap.exemptChannels.length > 0) {
+            const visibleNames = [];
+            let hiddenCount = 0;
+            for (const cId of snap.exemptChannels) {
+              const ch = guild.channels?.cache?.get?.(cId);
+              if (ch) {
+                if (canMemberViewChannel(ch, member, guild)) {
+                  visibleNames.push(`#${ch.name}`);
+                } else {
+                  hiddenCount += 1;
+                }
+              } else {
+                visibleNames.push(cId);
+              }
+            }
+            const shown = visibleNames.slice(0, 5);
+            const chParts = [...shown];
+            if (visibleNames.length > 5) chParts.push(`+${visibleNames.length - 5}`);
+            if (hiddenCount > 0) chParts.push(`${hiddenCount} privé(s)`);
+            if (chParts.length > 0) {
+              detailsParts.push(`salons ex.: ${chParts.join(', ')}`);
+            }
+          }
+
+          const detailedActions = snap.actions.map((a) => {
+            const label = AUTOMOD_ACTION_LABELS[a.type] || `Action(${a.type})`;
+            if (a.type === AutoModerationActionType.SendAlertMessage) {
+              const chId = a.metadata?.channel || null;
+              const alertCh = chId ? guild.channels?.cache?.get?.(chId) : null;
+              if (alertCh && !canMemberViewChannel(alertCh, member, guild)) {
+                return {
+                  type: a.type,
+                  label,
+                  channelName: null,
+                  channelId: null,
+                  hidden: true,
+                };
+              }
+              return {
+                type: a.type,
+                label,
+                channelName: alertCh ? `#${alertCh.name}` : null,
+                channelId: chId,
+                hidden: false,
+              };
+            }
+            if (a.type === AutoModerationActionType.Timeout) {
+              return {
+                type: a.type,
+                label,
+                durationSeconds: a.metadata?.durationSeconds ?? null,
+              };
+            }
+            return {
+              type: a.type,
+              label,
+              customMessage: a.metadata?.customMessage || null,
+            };
+          });
+
+          let triggerConfig = {};
+          if (
+            snap.triggerType === AutoModerationRuleTriggerType.Keyword ||
+            snap.triggerType === AutoModerationRuleTriggerType.MemberProfile
+          ) {
+            triggerConfig = {
+              keywordFilter: [...(snap.triggerMetadata?.keywordFilter || [])],
+              regexPatterns: [...(snap.triggerMetadata?.regexPatterns || [])],
+              allowList: [...(snap.triggerMetadata?.allowList || [])],
+            };
+          } else if (snap.triggerType === AutoModerationRuleTriggerType.KeywordPreset) {
+            triggerConfig = {
+              presets: (snap.triggerMetadata?.presets || []).map((p) => ({
+                value: p,
+                key: getPresetKey(p),
+                label: getPresetLabel(p),
+              })),
+              allowList: [...(snap.triggerMetadata?.allowList || [])],
+            };
+          } else if (snap.triggerType === AutoModerationRuleTriggerType.MentionSpam) {
+            triggerConfig = {
+              mentionTotalLimit: snap.triggerMetadata?.mentionTotalLimit ?? null,
+              mentionRaidProtectionEnabled: Boolean(
+                snap.triggerMetadata?.mentionRaidProtectionEnabled
+              ),
+            };
+          }
+
+          const exemptRolesDetailed = snap.exemptRoles.map((rId) => {
+            const r = guild.roles?.cache?.get?.(rId);
+            return { id: rId, name: r ? r.name : null };
+          });
+
+          const exemptChannelsDetailed = [];
+          let hiddenExemptChannelsCount = 0;
+          for (const cId of snap.exemptChannels) {
+            const ch = guild.channels?.cache?.get?.(cId);
+            if (ch) {
+              if (canMemberViewChannel(ch, member, guild)) {
+                exemptChannelsDetailed.push({
+                  id: ch.id,
+                  name: ch.type === ChannelType.GuildCategory ? `${ch.name} (catégorie)` : `#${ch.name}`,
+                });
+              } else {
+                hiddenExemptChannelsCount += 1;
+              }
+            } else {
+              exemptChannelsDetailed.push({ id: cId, name: null });
+            }
+          }
+
           return {
             id: rule.id,
             name: rule.name,
             enabled: Boolean(rule.enabled),
+            archived: isArchivedAutoModRule(rule),
             trigger: AUTOMOD_TRIGGER_LABELS[rule.triggerType] || String(rule.triggerType ?? '—'),
+            triggerType: snap.triggerType,
+            triggerKey: getTriggerTypeKey(snap.triggerType),
+            eventTypeLabel: getEventTypeLabel(snap.eventType),
+            triggerConfig,
+            details: detailsParts.join(' ; ') || '—',
             actions,
+            detailedActions,
+            exemptRolesDetailed,
+            exemptChannelsDetailed,
+            hiddenExemptChannelsCount,
           };
         });
         moderation.automod = { items: rules };
@@ -674,6 +864,105 @@ async function collectServerData({
     civisConfig = { logs: logsInfo, suggestions: suggestionsInfo };
   }
 
+  // 8. Onboarding, Salons & Roles et Ecran de bienvenue
+  let onboardingInfo = null;
+  if (isCommunityGuild(guild) && typeof guild.fetchOnboarding === 'function') {
+    const obRes = await safeFetch(() => guild.fetchOnboarding());
+    if (obRes.ok && obRes.data) {
+      const snap = serializeOnboardingSnapshot(obRes.data);
+      if (snap.enabled || access.canViewCivisConfig) {
+        const defaultChannels = [];
+        let hiddenDefaultsCount = 0;
+        for (const chId of snap.defaultChannels) {
+          const ch = guild.channels?.cache?.get?.(chId) || null;
+          if (ch && !canMemberViewChannel(ch, member, guild)) {
+            hiddenDefaultsCount += 1;
+            continue;
+          }
+          defaultChannels.push({
+            id: chId,
+            name: ch ? `#${ch.name}` : '*(supprimé)*',
+            visible: Boolean(ch),
+          });
+        }
+
+        const prompts = snap.prompts.map((p) => ({
+          id: p.id || null,
+          title: p.title,
+          typeLabel: getPromptTypeLabel(p.type),
+          singleSelect: p.singleSelect,
+          required: p.required,
+          inOnboarding: p.inOnboarding,
+          options: p.options.map((o) => {
+            const roleLabels = o.roles.map((rId) => {
+              const r = guild.roles?.cache?.get?.(rId);
+              return r ? `${r.name} (\`${r.id}\`)` : `Rôle supprimé (\`${rId}\`)`;
+            });
+            const channelLabels = [];
+            let hiddenChanCount = 0;
+            for (const chId of o.channels) {
+              const ch = guild.channels?.cache?.get?.(chId) || null;
+              if (ch && !canMemberViewChannel(ch, member, guild)) {
+                hiddenChanCount += 1;
+                continue;
+              }
+              channelLabels.push(ch ? `#${ch.name} (\`${ch.id}\`)` : `Salon supprimé (\`${chId}\`)`);
+            }
+            return {
+              id: o.id || null,
+              title: o.title,
+              description: o.description || null,
+              emojiDisplay: formatEmojiDisplay(o.emoji) || null,
+              roleLabels,
+              channelLabels,
+              hiddenChanCount,
+            };
+          }),
+        }));
+
+        onboardingInfo = {
+          enabled: snap.enabled,
+          modeLabel: getOnboardingModeLabel(snap.mode),
+          defaultChannels,
+          hiddenDefaultsCount,
+          prompts,
+          compliance: access.canViewCivisConfig ? diagnoseOnboardingCompliance(guild, snap) : null,
+        };
+      }
+    }
+  }
+
+  let welcomeScreenInfo = null;
+  if (isCommunityGuild(guild) && typeof guild.fetchWelcomeScreen === 'function') {
+    const wsRes = await safeFetch(() => guild.fetchWelcomeScreen());
+    if (wsRes.ok && wsRes.data) {
+      const wsSnap = serializeWelcomeScreenSnapshot(wsRes.data, guild);
+      if (wsSnap.enabled || access.canViewCivisConfig) {
+        const welcomeChannels = [];
+        let hiddenWelcomeCount = 0;
+        for (const wc of wsSnap.welcomeChannels) {
+          const ch = guild.channels?.cache?.get?.(wc.channel) || null;
+          if (ch && !canMemberViewChannel(ch, member, guild)) {
+            hiddenWelcomeCount += 1;
+            continue;
+          }
+          welcomeChannels.push({
+            channelId: wc.channel,
+            channelLabel: ch ? `#${ch.name} (\`${ch.id}\`)` : `Salon supprimé (\`${wc.channel}\`)`,
+            description: wc.description,
+            emojiDisplay: formatEmojiDisplay(wc.emoji) || null,
+          });
+        }
+        welcomeScreenInfo = {
+          enabled: wsSnap.enabled,
+          description: wsSnap.description,
+          welcomeChannels,
+          hiddenWelcomeCount,
+        };
+      }
+    }
+  }
+
   const totalVisibleChannels =
     uncategorizedSerialized.length +
     categories.reduce((sum, cat) => sum + cat.channels.length, 0);
@@ -698,6 +987,8 @@ async function collectServerData({
     },
     moderation,
     civisConfig,
+    onboarding: onboardingInfo,
+    welcomeScreen: welcomeScreenInfo,
     stats: {
       rolesCount: roles.length,
       categoriesCount: categories.length,
@@ -710,6 +1001,8 @@ async function collectServerData({
         moderation.automod || moderation.invites || moderation.webhooks || moderation.bans
       ),
       hasCivisSection: Boolean(civisConfig),
+      hasOnboardingSection: Boolean(onboardingInfo || welcomeScreenInfo),
+      onboardingPromptsCount: onboardingInfo ? onboardingInfo.prompts.length : 0,
     },
   };
 }
@@ -728,6 +1021,7 @@ function renderChannelBullet(ch) {
   if (ch.nsfw) opts.push('NSFW');
   if (ch.rateLimitPerUser > 0) opts.push(`Slowmode \`${ch.rateLimitPerUser}s\``);
   if (ch.spoiler) opts.push('Spoiler');
+  if (ch.isResourceChannel) opts.push('Ressource (Guide du serveur)');
   if (ch.permissionsLocked) opts.push('Synchronisé avec la catégorie');
   if (opts.length > 0) {
     lines.push(`  - **Options** : ${opts.join(', ')}`);
@@ -776,6 +1070,8 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
     resources,
     moderation,
     civisConfig,
+    onboarding,
+    welcomeScreen,
     stats,
   } = data;
 
@@ -796,6 +1092,7 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
   let nextSectionNum = 6;
   const modSectionNum = stats.hasModerationSection ? nextSectionNum++ : null;
   const civisSectionNum = stats.hasCivisSection ? nextSectionNum++ : null;
+  const onboardingSectionNum = stats.hasOnboardingSection ? nextSectionNum++ : null;
   const aiGuideSectionNum = includeAiGuide ? nextSectionNum++ : null;
 
   lines.push('## Sommaire');
@@ -810,6 +1107,11 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
   }
   if (civisSectionNum) {
     lines.push(`${civisSectionNum}. [Configuration CIVIS](#${civisSectionNum}-configuration-civis)`);
+  }
+  if (onboardingSectionNum) {
+    lines.push(
+      `${onboardingSectionNum}. [Accueil, Onboarding & Salons/Rôles](#${onboardingSectionNum}-accueil-onboarding--salonsrôles)`
+    );
   }
   if (aiGuideSectionNum) {
     lines.push(
@@ -1014,6 +1316,9 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
       lines.push(`- **${ev.name}** (ID : \`${ev.id}\`)`);
       lines.push(`  - **Statut** : ${ev.status}`);
       lines.push(`  - **Début** : \`${ev.scheduledStartAt}\``);
+      if (ev.scheduledEndAt) {
+        lines.push(`  - **Fin** : \`${ev.scheduledEndAt}\``);
+      }
       lines.push(`  - **Lieu** : ${ev.location}`);
       if (ev.userCount !== null) {
         lines.push(`  - **Intéressés** : ${ev.userCount}`);
@@ -1044,12 +1349,132 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
         if (items.length === 0) {
           lines.push('*(Aucune règle AutoMod configurée)*');
         } else {
-          lines.push('| Nom | ID | Active | Déclencheur | Actions |');
-          lines.push('| --- | --- | :---: | --- | --- |');
+          lines.push('| Nom | ID | État | Déclencheur | Détails & Exemptions | Actions |');
+          lines.push('| --- | --- | :---: | --- | --- | --- |');
           for (const rule of items) {
+            const statusLabel = rule.enabled
+              ? 'Active'
+              : rule.archived
+                ? 'Archivée'
+                : 'Désactivée';
             lines.push(
-              `| ${escapeMdCell(rule.name)} | \`${rule.id}\` | ${rule.enabled ? 'Oui' : 'Non'} | ${escapeMdCell(rule.trigger)} | ${escapeMdCell(rule.actions.join(', ') || '—')} |`
+              `| ${escapeMdCell(rule.name)} | \`${rule.id}\` | ${statusLabel} | ${escapeMdCell(rule.trigger)} | ${escapeMdCell(rule.details)} | ${escapeMdCell(rule.actions.join(', ') || '—')} |`
             );
+          }
+
+          lines.push('');
+          lines.push('#### Détail des règles AutoMod');
+          lines.push('');
+          for (const rule of items) {
+            const statusLabel = rule.enabled
+              ? 'Active'
+              : rule.archived
+                ? 'Archivée'
+                : 'Désactivée';
+            lines.push(`- **${escapeMdCell(rule.name)}** (\`ID : ${rule.id}\` — ${statusLabel})`);
+            lines.push(
+              `  - **Configuration** : Déclencheur ${rule.trigger} (\`${rule.triggerKey}\`) • Événement : ${rule.eventTypeLabel}`
+            );
+
+            const cfg = rule.triggerConfig || {};
+            if (
+              rule.triggerType === AutoModerationRuleTriggerType.Keyword ||
+              rule.triggerType === AutoModerationRuleTriggerType.MemberProfile
+            ) {
+              const kws = cfg.keywordFilter || [];
+              const rxs = cfg.regexPatterns || [];
+              const allow = cfg.allowList || [];
+              lines.push(
+                `  - **Mots-clés (${kws.length})** : ${
+                  kws.length > 0 ? kws.map(formatMdInlineCode).join(', ') : '*(aucun)*'
+                }`
+              );
+              lines.push(
+                `  - **Expressions régulières / Regex (${rxs.length})** : ${
+                  rxs.length > 0 ? rxs.map(formatMdInlineCode).join(', ') : '*(aucune)*'
+                }`
+              );
+              lines.push(
+                `  - **Exceptions (\`allow_list\`, ${allow.length})** : ${
+                  allow.length > 0 ? allow.map(formatMdInlineCode).join(', ') : '*(aucune)*'
+                }`
+              );
+            } else if (rule.triggerType === AutoModerationRuleTriggerType.KeywordPreset) {
+              const presets = cfg.presets || [];
+              const allow = cfg.allowList || [];
+              lines.push(
+                `  - **Listes prédéfinies (${presets.length})** : ${
+                  presets.length > 0
+                    ? presets.map((p) => `${p.label} (\`${p.key}\`)`).join(', ')
+                    : '*(aucune)*'
+                }`
+              );
+              lines.push(
+                `  - **Exceptions (\`allow_list\`, ${allow.length})** : ${
+                  allow.length > 0 ? allow.map(formatMdInlineCode).join(', ') : '*(aucune)*'
+                }`
+              );
+            } else if (rule.triggerType === AutoModerationRuleTriggerType.MentionSpam) {
+              lines.push(
+                `  - **Limite de mentions** : \`${cfg.mentionTotalLimit ?? '—'}\` mention(s) par message`
+              );
+              lines.push(
+                `  - **Protection raid de mentions** : ${
+                  cfg.mentionRaidProtectionEnabled ? 'Activée' : 'Désactivée'
+                }`
+              );
+            } else if (rule.triggerType === AutoModerationRuleTriggerType.Spam) {
+              lines.push('  - **Détection** : Anti-spam automatique Discord');
+            }
+
+            const detActions = rule.detailedActions || [];
+            if (detActions.length === 0) {
+              lines.push('  - **Sanctions / Actions (0)** : *(aucune)*');
+            } else {
+              lines.push(`  - **Sanctions / Actions (${detActions.length})** :`);
+              for (const act of detActions) {
+                if (act.type === AutoModerationActionType.SendAlertMessage) {
+                  const targetDisplay = act.hidden
+                    ? '*(salon privé masqué)*'
+                    : act.channelName
+                      ? `${act.channelName} (\`${act.channelId}\`)`
+                      : `\`${act.channelId || '—'}\``;
+                  lines.push(`    - ${act.label} : ${targetDisplay}`);
+                } else if (act.type === AutoModerationActionType.Timeout) {
+                  lines.push(`    - ${act.label} : ${formatTimeoutDuration(act.durationSeconds)}`);
+                } else {
+                  const customPart = act.customMessage
+                    ? ` — Message personnalisé : ${formatMdInlineCode(act.customMessage)}`
+                    : '';
+                  lines.push(`    - ${act.label}${customPart}`);
+                }
+              }
+            }
+
+            const exRoles = rule.exemptRolesDetailed || [];
+            const roleItems = exRoles.map((r) =>
+              r.name ? `${escapeMdCell(r.name)} (\`${r.id}\`)` : `\`${r.id}\``
+            );
+            lines.push(
+              `  - **Rôles exemptés (${exRoles.length})** : ${
+                roleItems.length > 0 ? roleItems.join(', ') : '*(aucun)*'
+              }`
+            );
+
+            const exChans = rule.exemptChannelsDetailed || [];
+            const hiddenChans = rule.hiddenExemptChannelsCount || 0;
+            const chanItems = exChans.map((c) =>
+              c.name ? `${escapeMdCell(c.name)} (\`${c.id}\`)` : `\`${c.id}\``
+            );
+            const hiddenSuffix =
+              hiddenChans > 0 ? ` (+ ${hiddenChans} salon(s) privé(s) masqué(s))` : '';
+            const chanDisplay =
+              chanItems.length > 0
+                ? chanItems.join(', ') + hiddenSuffix
+                : hiddenChans > 0
+                  ? `${hiddenChans} salon(s) privé(s) masqué(s)`
+                  : '*(aucun)*';
+            lines.push(`  - **Salons / catégories exemptés (${exChans.length})** : ${chanDisplay}`);
           }
         }
       }
@@ -1119,11 +1544,10 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
   }
 
   // Section 7 : Configuration CIVIS
-  if (stats.hasCivisSection && civisConfig) {
-    const sectionNum = stats.hasModerationSection ? 7 : 6;
+  if (stats.hasCivisSection && civisConfig && civisSectionNum) {
     lines.push('---');
     lines.push('');
-    lines.push(`## ${sectionNum}. Configuration CIVIS`);
+    lines.push(`## ${civisSectionNum}. Configuration CIVIS`);
     lines.push('');
     if (civisConfig.logs) {
       const l = civisConfig.logs;
@@ -1147,6 +1571,140 @@ function renderServerMarkdown(data, { includeAiGuide = true } = {}) {
           ? `Actives — Salon configuré (${s.channelDisplay}), cooldown \`${s.cooldownSec}s\``
           : `Actives — Aucun salon configuré, cooldown \`${s.cooldownSec}s\``;
       lines.push(`- **Suggestions proactives (\`/suggestions\`)** : ${sugDetail}`);
+    }
+    lines.push('');
+  }
+
+  // Section 8 : Accueil, Onboarding & Salons/Roles
+  if (stats.hasOnboardingSection && onboardingSectionNum) {
+    lines.push('---');
+    lines.push('');
+    lines.push(`## ${onboardingSectionNum}. Accueil, Onboarding & Salons/Rôles`);
+    lines.push('');
+
+    if (onboarding) {
+      lines.push('### Onboarding & Salons/Rôles');
+      lines.push('');
+      lines.push(`- **Statut** : ${onboarding.enabled ? 'Activé' : 'Désactivé'}`);
+      lines.push(`- **Mode** : ${onboarding.modeLabel}`);
+
+      const defList = onboarding.defaultChannels.map((c) => `${c.name} (\`${c.id}\`)`);
+      const hiddenNote =
+        onboarding.hiddenDefaultsCount > 0
+          ? ` (+ ${onboarding.hiddenDefaultsCount} salon(s) privé(s) masqué(s))`
+          : '';
+      lines.push(
+        `- **Salons par défaut (${onboarding.defaultChannels.length})** : ${
+          defList.length > 0 ? defList.join(', ') : '*(aucun)*'
+        }${hiddenNote}`
+      );
+      lines.push('');
+
+      if (onboarding.prompts.length === 0) {
+        lines.push('*(Aucune question Onboarding / Salons et rôles configurée)*');
+        lines.push('');
+      } else {
+        lines.push(`#### Questions (${onboarding.prompts.length})`);
+        lines.push('');
+        for (const p of onboarding.prompts) {
+          const scope = p.inOnboarding
+            ? 'Accueil + Salons et rôles'
+            : 'Salons et rôles uniquement';
+          const flags = [
+            p.typeLabel,
+            p.singleSelect ? 'Choix unique' : 'Choix multiples',
+            p.required ? 'Obligatoire' : 'Facultative',
+            scope,
+          ];
+          lines.push(
+            `- **${escapeMdCell(p.title)}** (\`ID : ${p.id || '—'}\` — ${flags.join(', ')})`
+          );
+          for (const o of p.options) {
+            const emojiPart = o.emojiDisplay ? `${o.emojiDisplay} ` : '';
+            const idPart = o.id ? `\`ID : ${o.id}\`` : '';
+            const descPart = o.description ? ` — ${o.description}` : '';
+            const targets = [];
+            if (o.roleLabels.length > 0) targets.push(`Rôles : ${o.roleLabels.join(', ')}`);
+            if (o.channelLabels.length > 0) targets.push(`Salons : ${o.channelLabels.join(', ')}`);
+            if (o.hiddenChanCount > 0) {
+              targets.push(`+${o.hiddenChanCount} salon(s) privé(s) masqué(s)`);
+            }
+            lines.push(
+              `  - ${emojiPart}**${escapeMdCell(o.title)}**${idPart ? ` (${idPart})` : ''}${descPart}${
+                targets.length > 0 ? ` — ${targets.join(' | ')}` : ''
+              }`
+            );
+          }
+        }
+        lines.push('');
+      }
+
+      if (onboarding.compliance) {
+        const c = onboarding.compliance;
+        lines.push('#### Diagnostic de conformité Onboarding');
+        lines.push('');
+        lines.push(
+          `- **Salons par défaut** : \`${c.defaultCount}/7\` (dont \`${c.writableDefaultCount}/5\` écrivables par \`@everyone\`)`
+        );
+        if (c.issues.length > 0) {
+          lines.push(`- **Points bloquants** : ${c.issues.join(' ; ')}`);
+        }
+        if (c.warnings.length > 0) {
+          lines.push(`- **Avertissements** : ${c.warnings.join(' ; ')}`);
+        }
+        if (c.ok && c.warnings.length === 0) {
+          lines.push('- **Statut de conformité** : Conforme aux exigences Discord.');
+        }
+        lines.push('');
+      }
+    }
+
+    if (welcomeScreen) {
+      lines.push('### Écran de bienvenue');
+      lines.push('');
+      lines.push(`- **Statut** : ${welcomeScreen.enabled ? 'Activé' : 'Désactivé'}`);
+      lines.push(
+        `- **Description** : ${escapeMdCell(welcomeScreen.description || '*(aucune)*')}`
+      );
+      if (welcomeScreen.welcomeChannels.length === 0) {
+        lines.push('- **Salons mis en avant** : *(aucun)*');
+      } else {
+        lines.push(
+          `- **Salons mis en avant (${welcomeScreen.welcomeChannels.length}/5)** :`
+        );
+        for (const wc of welcomeScreen.welcomeChannels) {
+          const emojiPart = wc.emojiDisplay ? `${wc.emojiDisplay} ` : '';
+          lines.push(`  - ${emojiPart}${wc.channelLabel} — ${escapeMdCell(wc.description)}`);
+        }
+      }
+      if (welcomeScreen.hiddenWelcomeCount > 0) {
+        lines.push(
+          `  - *(+ ${welcomeScreen.hiddenWelcomeCount} salon(s) privé(s) masqué(s))*`
+        );
+      }
+      if (onboarding?.enabled) {
+        lines.push(
+          '> *Note : l\'Onboarding complet étant actif, Discord l\'affiche à la place de l\'ancien Écran de bienvenue.*'
+        );
+      }
+      lines.push('');
+    }
+
+    const resourceChannels = [
+      ...uncategorized.filter((ch) => ch.isResourceChannel),
+      ...categories.flatMap((cat) => cat.channels.filter((ch) => ch.isResourceChannel)),
+    ];
+    lines.push('### Tâches de départ (Guide du serveur)');
+    lines.push('');
+    lines.push(
+      '> *Note API Discord : les tâches de départ du Guide du serveur (`New Member Actions`) ne sont pas modifiables ni lisibles en détail via l\'API publique des bots.*'
+    );
+    if (resourceChannels.length > 0) {
+      lines.push(
+        `- **Salons de ressources détectés (\`IsGuildResourceChannel\`)** : ${resourceChannels
+          .map((ch) => `#${ch.name} (\`${ch.id}\`)`)
+          .join(', ')}`
+      );
     }
     lines.push('');
   }

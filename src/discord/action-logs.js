@@ -1,8 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { WebhookClient, PermissionFlagsBits } = require('discord.js');
+const { WebhookClient, PermissionFlagsBits, AttachmentBuilder } = require('discord.js');
 const masterKeyLib = require('../agent/master-key');
+const { getTriggerTypeLabel } = require('../agent/automod');
 const {
   COLORS,
   buildV2Card,
@@ -530,7 +531,8 @@ async function sendViaWebhookClient(
   containers,
   client,
   webhookClientFactory,
-  allowedMentions = { parse: [] }
+  allowedMentions = { parse: [] },
+  files = null
 ) {
   const factory = webhookClientFactory || ((targetUrl) => new WebhookClient({ url: targetUrl }));
   const whClient = factory(url);
@@ -538,12 +540,14 @@ async function sendViaWebhookClient(
     typeof client?.user?.displayAvatarURL === 'function' ? client.user.displayAvatarURL() : undefined;
 
   try {
-    for (const container of containers) {
+    for (let i = 0; i < containers.length; i += 1) {
+      const container = containers[i];
       const payload = {
         username: LOG_WEBHOOK_NAME,
         ...buildV2Message(container, {
           allowedMentions,
           withComponents: true,
+          files: i === 0 && Array.isArray(files) && files.length > 0 ? files : undefined,
         }),
         ...(avatarURL ? { avatarURL } : {}),
       };
@@ -566,6 +570,7 @@ async function sendLogEmbeds({
   embeds,
   components,
   allowedMentions = { parse: [] },
+  files = null,
   store = defaultStore,
   webhookClientFactory = null,
 }) {
@@ -594,7 +599,8 @@ async function sendLogEmbeds({
         list,
         client,
         webhookClientFactory,
-        allowedMentions
+        allowedMentions,
+        files
       );
       return { ok: true, delivery: 'custom_webhook' };
     }
@@ -620,7 +626,8 @@ async function sendLogEmbeds({
           list,
           client,
           webhookClientFactory,
-          allowedMentions
+          allowedMentions,
+          files
         );
         return { ok: true, delivery: 'channel_webhook', channelId: targetChannel.id };
       } catch (err) {
@@ -634,7 +641,8 @@ async function sendLogEmbeds({
                 list,
                 client,
                 webhookClientFactory,
-                allowedMentions
+                allowedMentions,
+                files
               );
               return { ok: true, delivery: 'channel_webhook_recreated', channelId: targetChannel.id };
             } catch {
@@ -646,8 +654,14 @@ async function sendLogEmbeds({
     }
 
     if (typeof targetChannel.send === 'function' && hasBotSendPermission(targetChannel, client)) {
-      for (const container of list) {
-        await targetChannel.send(buildV2Message(container, { allowedMentions }));
+      for (let i = 0; i < list.length; i += 1) {
+        const container = list[i];
+        await targetChannel.send(
+          buildV2Message(container, {
+            allowedMentions,
+            files: i === 0 && Array.isArray(files) && files.length > 0 ? files : undefined,
+          })
+        );
       }
       return { ok: true, delivery: 'channel_send_fallback', channelId: targetChannel.id };
     }
@@ -661,6 +675,9 @@ async function sendLogEmbeds({
 function formatSourceLabel(stats) {
   if (!stats || !stats.source) return 'Inconnue';
   if (stats.source === 'api') {
+    if (stats.cascade?.fromModel) {
+      return `API externe (${stats.provider || 'personnalisee'} — cascade depuis ${stats.cascade.fromModel})`;
+    }
     return `API externe (${stats.provider || 'personnalisee'})`;
   }
   const rolePart = stats.localRole ? `role: ${stats.localRole}` : 'local';
@@ -681,6 +698,16 @@ function buildAiInfoText(stats) {
     `• **Source** : ${formatSourceLabel(stats)}`,
     `• **Modele** : \`${stats.model || 'inconnu'}\``,
   ];
+
+  if (stats.cascade && stats.cascade.fromModel && stats.cascade.toModel) {
+    const pathText =
+      Array.isArray(stats.cascade.path) && stats.cascade.path.length >= 2
+        ? stats.cascade.path.map((m) => '`' + m + '`').join(' → ')
+        : '`' + stats.cascade.fromModel + '` → `' + stats.cascade.toModel + '`';
+    lines.push(
+      `• **Cascade Gemini** : ${pathText} (${stats.cascade.reason || 'repli automatique'})`
+    );
+  }
 
   if (stats.fallbackReason) {
     lines.push(`• **Raison fallback** : ${stats.fallbackReason}`);
@@ -1075,6 +1102,68 @@ async function logSecurityAlert({
   });
 }
 
+async function logAutoModRuleArchiveExport({
+  guild,
+  client = null,
+  rule,
+  filename,
+  markdown,
+  reason = null,
+  actorId = null,
+  replacementRuleName = null,
+  store = defaultStore,
+  webhookClientFactory = null,
+  timestamp = Date.now(),
+} = {}) {
+  if (!guild || !rule || !filename || !markdown) {
+    return { ok: false, skipped: true, reason: 'missing_archive_export_payload' };
+  }
+
+  const attachment = new AttachmentBuilder(Buffer.from(String(markdown), 'utf8'), {
+    name: filename,
+  });
+
+  const metaLines = [
+    `• **Regle archivee supprimee** : ${truncate(rule.name || 'inconnue', 120)} (\`${rule.id || '?'}\`)`,
+    `• **Declencheur** : ${getTriggerTypeLabel(rule.triggerType ?? rule.trigger_type)}`,
+    replacementRuleName
+      ? `• **Nouvelle regle creee** : ${truncate(replacementRuleName, 120)}`
+      : null,
+    actorId ? `• **Demandeur** : <@${actorId}>` : null,
+    `• **Fichier sauvegarde** : \`${filename}\``,
+  ].filter(Boolean);
+
+  const sections = [
+    'Le quota Discord pour ce type de regle AutoMod etait atteint. La regle archivee la plus ancienne a ete exportee en Markdown puis supprimee pour liberer un emplacement.',
+    metaLines.join('\n'),
+  ];
+  if (reason) {
+    sections.push({ heading: '📝 Motif', body: truncate(reason, 900) });
+  }
+  sections.push({
+    heading: '♻️ Restauration',
+    body: 'Le fichier `.md` ci-joint contient la configuration complete ainsi qu un script JSON pret a etre reimporte via `/import`.',
+  });
+
+  const card = buildV2Card({
+    color: COLORS.WARNING,
+    title: '📦 Archive AutoMod exportee avant suppression (quota atteint)',
+    sections,
+    fileAttachments: [filename],
+    footer: `🦊 CIVIS • Sauvegarde AutoMod • ${formatDiscordTimestamp(timestamp, 'f')}`,
+  });
+
+  const res = await sendLogEmbeds({
+    guild,
+    client,
+    components: [card],
+    files: [attachment],
+    store,
+    webhookClientFactory,
+  });
+  return { ...res, filename };
+}
+
 module.exports = {
   DISCORD_WEBHOOK_RE,
   LOG_CHANNEL_CANDIDATES,
@@ -1101,5 +1190,6 @@ module.exports = {
   logAction,
   logPlanExecution,
   logSecurityAlert,
+  logAutoModRuleArchiveExport,
   sendTestLog,
 };

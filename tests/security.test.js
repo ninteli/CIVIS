@@ -1006,6 +1006,7 @@ describe('Suppressions de salons et roles (validation publique, confirmation, ar
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
 
     const initRes = await executeTool(
       'delete_channel',
@@ -1068,6 +1069,7 @@ describe('Suppressions de salons et roles (validation publique, confirmation, ar
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
 
     const initRes = await executeTool(
       'delete_channel',
@@ -1120,6 +1122,7 @@ describe('Suppressions de salons et roles (validation publique, confirmation, ar
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
 
     const initRes = await executeTool(
       'delete_channel',
@@ -1202,6 +1205,7 @@ describe('Suppressions de salons et roles (validation publique, confirmation, ar
       perms: ['ManageRoles'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
 
     const timeoutInit = await executeTool(
       'delete_role',
@@ -1342,6 +1346,7 @@ describe('Archivage direct (archive_channel, archive_role) et anti-hallucination
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
     const res1 = await executeTool(
       'archive_channel',
       { channel: 'salope' },
@@ -1399,6 +1404,7 @@ describe('Archivage direct (archive_channel, archive_role) et anti-hallucination
       perms: ['ManageRoles'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
     const res1 = await executeTool(
       'archive_role',
       { role: 'Event' },
@@ -1503,6 +1509,7 @@ describe('Archivage direct (archive_channel, archive_role) et anti-hallucination
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
 
     const chId1 = 'test-brain-hallucination-1';
     memory.clearHistory(chId1);
@@ -1746,6 +1753,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
       perms: ['ManageChannels'],
       highestPosition: 20,
     });
+    guild.addMember(admin);
     const fakeUserCfg = {
       provider: 'openai',
       label: 'OpenAI',
@@ -1804,7 +1812,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
       userConfig: null,
     });
     assert.equal(seenLocalOpts.length, 1);
-    assert.equal(seenLocalOpts[0].maxTokens, 256);
+    assert.equal(seenLocalOpts[0].maxTokens, 512);
     memory.clearHistory(chId);
   });
 
@@ -1876,11 +1884,13 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
       'gemini-3.8-flash',
       'gemini-2.0-flash',
       'gemini-2.5-flash-tts',
+      'gemini-omni-1.2-flash',
     ]);
 
     assert.equal(picked.includes('models/text-embedding-004'), false);
     assert.equal(picked.includes('imagen-3.0-generate-002'), false);
     assert.equal(picked.includes('gemini-2.5-flash-tts'), false);
+    assert.equal(picked.includes('gemini-omni-1.2-flash'), false);
     assert.equal(picked[0], 'gemini-3.8-flash');
     assert.equal(picked[1], 'gemini-3.8-flash-preview');
     assert.equal(picked[2], 'gemini-3.7-flash');
@@ -1890,11 +1900,11 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
 
   it('verifyAndResolveModel reussit en 200 (sans temperature, max_tokens=256), auto-detecte sur 404 via /models, reporte attemptErrors, et s arrete sur 401', async () => {
     const baseCfg = {
-      provider: 'gemini',
-      label: 'Gemini (Google)',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: 'gemini-2.5-flash',
-      apiKey: 'AIzaTestKey1234567890',
+      provider: 'openai',
+      label: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-legacy-test',
+      apiKey: 'sk-TestKey1234567890',
     };
 
     let seenBodyOnOk = null;
@@ -1906,7 +1916,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
           status: 200,
           async json() {
             return {
-              model: 'gemini-2.5-flash',
+              model: 'gpt-legacy-test',
               choices: [{ message: { content: 'pong' } }],
             };
           },
@@ -1915,7 +1925,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
     });
     assert.equal(okRes.ok, true);
     assert.equal(okRes.autoSelected, false);
-    assert.equal(okRes.model, 'gemini-2.5-flash');
+    assert.equal(okRes.model, 'gpt-legacy-test');
     assert.equal(seenBodyOnOk.max_tokens, 256);
     assert.equal(Object.prototype.hasOwnProperty.call(seenBodyOnOk, 'temperature'), false);
 
@@ -1929,17 +1939,17 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
             async json() {
               return {
                 data: [
-                  { id: 'models/embedding-001' },
-                  { id: 'models/gemini-2.5-flash' },
-                  { id: 'models/gemini-3.8-flash' },
-                  { id: 'models/gemini-2.0-flash' },
+                  { id: 'text-embedding-3-small' },
+                  { id: 'gpt-legacy-test' },
+                  { id: 'gpt-4o-mini' },
+                  { id: 'gpt-4.1-mini' },
                 ],
               };
             },
           };
         }
         const parsed = JSON.parse(opts.body);
-        if (parsed.model === 'gemini-2.5-flash') {
+        if (parsed.model === 'gpt-legacy-test') {
           return {
             ok: false,
             status: 404,
@@ -1962,8 +1972,8 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
     });
     assert.equal(autoRes.ok, true);
     assert.equal(autoRes.autoSelected, true);
-    assert.equal(autoRes.previousModel, 'gemini-2.5-flash');
-    assert.equal(autoRes.model, 'gemini-3.8-flash');
+    assert.equal(autoRes.previousModel, 'gpt-legacy-test');
+    assert.equal(autoRes.model, 'gpt-4o-mini');
 
     const failCandidatesRes = await llm.verifyAndResolveModel(baseCfg, {
       allowAutoPick: true,
@@ -1974,13 +1984,13 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
             status: 200,
             async json() {
               return {
-                data: [{ id: 'gemini-3.8-flash' }, { id: 'gemini-3.7-flash' }],
+                data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4.1-mini' }],
               };
             },
           };
         }
         const parsed = JSON.parse(opts.body);
-        if (parsed.model === 'gemini-2.5-flash') {
+        if (parsed.model === 'gpt-legacy-test') {
           return {
             ok: false,
             status: 404,
@@ -2003,7 +2013,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
     assert.equal(failCandidatesRes.attemptErrors.length, 2);
     assert.match(
       failCandidatesRes.attemptErrors[0],
-      /gemini-3\.8-flash: limite de quota avec le modèle API personnalisé \(Quota exceeded\)/
+      /gpt-4o-mini: limite de quota avec le modèle API personnalisé \(Quota exceeded\)/
     );
 
     let modelsCalledOn401 = false;
@@ -2060,7 +2070,7 @@ describe('Stockage chiffre /apikey, fallback API->local et mode agent en 1 appel
     );
     assert.equal(
       llm.classifyApiError({}, 404),
-      'modèle API ou endpoint introuvable (utilise /apikey model)'
+      'modèle API ou endpoint introuvable (utilise /apikey)'
     );
     assert.equal(
       llm.classifyApiError({ name: 'TimeoutError' }, null),

@@ -79,7 +79,7 @@ export LLM_API_KEY
 
 # 4. Lancement du routeur llama-server (Gemma 3 1B + Qwen 2.5 3B)
 echo "[1/2] Lancement du routeur LLM (gemma3:1B + qwen2.5:3B, models-max=$MODELS_MAX)..."
-if curl -s --max-time 2 -H "Authorization: Bearer $LLM_API_KEY" "http://$LLM_HOST:$LLM_PORT/props" 2>/dev/null | grep -q '"role":"router"'; then
+if curl -s --max-time 2 -K <(printf 'header = "Authorization: Bearer %s"\n' "$LLM_API_KEY") "http://$LLM_HOST:$LLM_PORT/props" 2>/dev/null | grep -q '"role":"router"'; then
     echo "  -> Routeur deja en cours d execution, on skip"
 else
     if curl -s --max-time 2 "http://$LLM_HOST:$LLM_PORT/v1/models" > /dev/null 2>&1; then
@@ -96,12 +96,14 @@ else
         sleep 1
     fi
 
-    nohup "$LLAMA_SERVER" \
+    touch "$SCRIPT_DIR/llama-server.log"
+    chmod 600 "$SCRIPT_DIR/llama-server.log" 2>/dev/null || true
+
+    LLAMA_API_KEY="$LLM_API_KEY" nohup "$LLAMA_SERVER" \
         --models-preset "$PRESET_PATH" \
         --models-max "$MODELS_MAX" \
         --port "$LLM_PORT" \
         --host "$LLM_HOST" \
-        --api-key "$LLM_API_KEY" \
         > "$SCRIPT_DIR/llama-server.log" 2>&1 &
     LLAMA_PID=$!
     echo "$LLAMA_PID" > "$SCRIPT_DIR/.llama-server.pid"
@@ -110,7 +112,7 @@ else
 
     echo "  -> Attente du demarrage (max 60s)..."
     for i in {1..60}; do
-        if curl -s --max-time 1 -H "Authorization: Bearer $LLM_API_KEY" "http://$LLM_HOST:$LLM_PORT/v1/models" > /dev/null 2>&1; then
+        if curl -s --max-time 1 -K <(printf 'header = "Authorization: Bearer %s"\n' "$LLM_API_KEY") "http://$LLM_HOST:$LLM_PORT/v1/models" > /dev/null 2>&1; then
             echo "  -> Serveur LLM pret !"
             break
         fi

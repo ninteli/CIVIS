@@ -1,4 +1,4 @@
-const { Events, ActivityType } = require('discord.js');
+const { Events, ActivityType, InteractionContextType } = require('discord.js');
 const debug = require('../agent/debug');
 const brain = require('../agent/brain');
 const rateLimit = require('../agent/rate-limit');
@@ -6,6 +6,7 @@ const antiNuke = require('../agent/anti-nuke');
 const { isGuildOwner } = require('../agent/permissions');
 const versionManager = require('../version');
 const auditSuggestions = require('./audit-suggestions');
+const userApp = require('./user-app');
 const {
   buildNoticePayload,
   buildChatReplyPayload,
@@ -63,10 +64,10 @@ function registerEvents(client) {
 
   client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
-    if (!message.guild) return;
-    if (!message.mentions.has(client.user)) return;
+    const isDirectMessage = !message.guild;
+    if (!isDirectMessage && !message.mentions.has(client.user)) return;
 
-    if (!isGuildOwner(message.guild, message.member || message.author)) {
+    if (!isDirectMessage && !isGuildOwner(message.guild, message.member || message.author)) {
       const lock = antiNuke.checkUserLockout(message.guild.id, message.author.id);
       if (lock.locked) {
         const mins = Math.floor(lock.remainingSec / 60);
@@ -84,8 +85,39 @@ function registerEvents(client) {
       }
     }
 
-    const userText = cleanMessage(message.content, client.user);
-    if (!userText) {
+    const userText = cleanMessage(message.content || '', client.user);
+
+    let attachmentContext = null;
+    if (isDirectMessage && message.attachments) {
+      const attRes = await userApp.fetchFirstTextAttachment(message.attachments);
+      if (!attRes.ok && attRes.found && !userText) {
+        return message.reply(
+          buildNoticePayload({
+            type: 'warning',
+            title: '⚠️ Pièce jointe illisible',
+            description: attRes.error,
+          })
+        );
+      }
+      if (attRes.ok && attRes.found && attRes.attachment) {
+        attachmentContext = attRes.attachment;
+      }
+    }
+
+    if (!userText && !attachmentContext) {
+      if (isDirectMessage) {
+        return message.reply(
+          buildNoticePayload({
+            type: 'primary',
+            title: '🦊 CIVIS — Message privé',
+            description:
+              'Bonjour ! Tu peux discuter librement avec moi ici sans `@mention`.\n' +
+              '• Pose directement ta question ou joins un fichier `.md` / `.json` / `.txt`\n' +
+              '• `/brouillon` : préparer un plan JSON importable avec `/import`\n' +
+              '• `/set apikey` : configurer ta clé API personnelle (optionnel)',
+          })
+        );
+      }
       return message.reply(
         buildNoticePayload({
           type: 'primary',
@@ -108,29 +140,82 @@ function registerEvents(client) {
     }
 
     try {
-      await message.channel.sendTyping();
+      if (typeof message.channel?.sendTyping === 'function') {
+        await Promise.resolve(message.channel.sendTyping()).catch(() => {});
+      }
+
+      const memoryKey = isDirectMessage
+        ? userApp.resolveChatMemoryKey({
+            guild: null,
+            channelId: message.channel?.id,
+            userId: message.author.id,
+            context: InteractionContextType.BotDM,
+            isPrivate: false,
+          })
+        : message.channel.id;
 
       const result = await brain.processMessage({
-        userText,
-        channelId: message.channel.id,
-        authorName: message.member?.displayName || message.author.username,
+        userText: userText || 'Analyse ce fichier joint et resume son contenu.',
+        attachmentContext,
+        channelId: memoryKey,
+        authorName:
+          message.member?.displayName ||
+          message.author.globalName ||
+          message.author.username,
         authorId: message.author.id,
-        guild: message.guild,
-        member: message.member,
+        guild: message.guild || null,
+        member: message.member || null,
         client,
+        isPrivate: isDirectMessage,
       });
 
-      await message.reply(
-        buildChatReplyPayload({
-          content: result.content,
+      if (!isDirectMessage && result.containsPrivateData) {
+        const privatePayload = buildChatReplyPayload({
+          content:
+            '🔒 *Réponse envoyée en message privé car des données restreintes du serveur **' +
+            (message.guild?.name || 'Discord') +
+            '** ont été consultées.*\n\n' +
+            String(result.content || ''),
           usedTool: result.usedTool,
           toolArgs: result.toolArgs,
           stats: result.stats,
-          question: userText,
-          isDebug: debug.isEnabled(message.channel.id),
+          question: userText || attachmentContext?.name || '',
+          isDebug: false,
           mode: 'chat',
-        })
-      );
+        });
+
+        let dmSent = false;
+        if (typeof message.author?.send === 'function') {
+          try {
+            await message.author.send(privatePayload);
+            dmSent = true;
+          } catch {
+            dmSent = false;
+          }
+        }
+
+        await message.reply(
+          buildNoticePayload({
+            type: dmSent ? 'info' : 'warning',
+            title: '🔒 Réponse privée protégée',
+            description: dmSent
+              ? 'Des données restreintes du serveur ont été consultées : je t’ai envoyé la réponse en **message privé**. Astuce : utilise `/ask prive:true` pour une réponse éphémère ici.'
+              : 'Cette réponse contient des données restreintes du serveur et ne peut pas être publiée dans ce salon public (impossible de t’envoyer un MP). Utilise `/ask` avec `prive:true` pour la consulter en éphémère.',
+          })
+        );
+      } else {
+        await message.reply(
+          buildChatReplyPayload({
+            content: result.content,
+            usedTool: result.usedTool,
+            toolArgs: result.toolArgs,
+            stats: result.stats,
+            question: userText || attachmentContext?.name || '',
+            isDebug: !isDirectMessage && debug.isEnabled(message.channel.id),
+            mode: 'chat',
+          })
+        );
+      }
     } catch (err) {
       console.error('[events] Erreur :', err);
       await message.reply(

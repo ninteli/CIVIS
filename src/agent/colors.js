@@ -110,7 +110,7 @@ function parseNamedColor(str) {
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, '-');
 
-  if (NAMED_COLORS[s] !== undefined) return NAMED_COLORS[s];
+  if (Object.prototype.hasOwnProperty.call(NAMED_COLORS, s)) return NAMED_COLORS[s];
 
   // Hex 6 chiffres
   const hex6 = s.match(/^#?([0-9a-f]{6})$/);

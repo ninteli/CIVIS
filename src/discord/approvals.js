@@ -6,7 +6,12 @@ const {
 } = require('discord.js');
 const memory = require('../agent/memory');
 const antiNuke = require('../agent/anti-nuke');
-const { executeTool, archiveChannel, archiveRole } = require('../agent/tool-executor');
+const {
+  executeTool,
+  archiveChannel,
+  archiveRole,
+  archiveAutoModRule,
+} = require('../agent/tool-executor');
 const { checkMemberAuthorization, isGuildOwner } = require('../agent/permissions');
 const {
   COLORS,
@@ -139,6 +144,11 @@ function buildPendingCard({ requesterId, approval, stats, isDebug, timeoutMs, no
         '⏱️ Expire dans ' +
         seconds +
         's — Sans reponse, le role sera mis en quarantaine ([Archivé]).';
+    } else if (approval.onTimeoutAction === 'archive_automod_rule') {
+      footerText =
+        '⏱️ Expire dans ' +
+        seconds +
+        's — Sans reponse, la regle AutoMod sera archivee ([Archivé] et desactivee).';
     } else {
       footerText = '⏱️ Expire dans ' + seconds + 's — Sans reponse, la demande sera ignoree.';
     }
@@ -159,6 +169,108 @@ function buildPendingCard({ requesterId, approval, stats, isDebug, timeoutMs, no
     notice: notice || null,
     actionRows: row ? [row] : [],
   });
+}
+
+async function authorizeAutoArchive({
+  guild,
+  requester,
+  interaction,
+  channel,
+  approval,
+  toolName,
+  requiredPermission,
+  targetChannel = null,
+  targetRole = null,
+}) {
+  const requesterId = requester?.id || null;
+  const ownerHint = requesterId ? isGuildOwner(guild, { id: requesterId }) : false;
+
+  if (requesterId && !ownerHint) {
+    const lock = antiNuke.checkUserLockout(guild.id, requesterId);
+    if (lock.locked) {
+      return {
+        ok: false,
+        error:
+          '🚨 Archivage automatique annule : demandeur verrouille par l anti-nuke (' +
+          lock.reason +
+          ').',
+      };
+    }
+  }
+
+  let liveMember = null;
+  let memberLookupSupported = false;
+  if (requesterId) {
+    if (typeof guild?.members?.fetch === 'function') {
+      memberLookupSupported = true;
+      liveMember = await guild.members.fetch(requesterId).catch(() => null);
+    } else if (guild?.members?.cache?.get?.(requesterId)) {
+      memberLookupSupported = true;
+      liveMember = guild.members.cache.get(requesterId);
+    } else if (interaction?.member) {
+      memberLookupSupported = true;
+      liveMember = interaction.member;
+    }
+  }
+
+  if (memberLookupSupported && !liveMember) {
+    return {
+      ok: false,
+      error: '🔒 Archivage automatique annule : le demandeur n est plus membre du serveur.',
+    };
+  }
+
+  if (liveMember) {
+    const auth = checkMemberAuthorization({
+      guild,
+      member: liveMember,
+      requiredPermission,
+      targetChannel,
+      targetRole,
+    });
+    if (!auth.authorized) {
+      return {
+        ok: false,
+        error: '🔒 Archivage automatique annule : ' + auth.reason,
+      };
+    }
+  }
+
+  if (toolName === 'archive_channel' && targetChannel) {
+    const prot = antiNuke.checkProtectedChannel(targetChannel, guild, {
+      actionLogs,
+      member: liveMember,
+    });
+    if (prot.protected) {
+      return { ok: false, error: '🛡️ Archivage interdit : ' + prot.reason };
+    }
+  }
+
+  if (requesterId && !isGuildOwner(guild, liveMember || { id: requesterId })) {
+    const burst = antiNuke.recordBurstActivity(
+      guild,
+      liveMember || { id: requesterId },
+      { toolName }
+    );
+    if (burst.blocked) {
+      await actionLogs.logSecurityAlert({
+        guild,
+        client: interaction?.client || null,
+        actorId: requesterId,
+        channelId: channel.id,
+        title: '🚨 Anti-Rafale declenche (auto-archivage)',
+        reason: burst.reason,
+        details: `Outil : ${toolName} (${approval.title})`,
+        lockedMinutes: 10,
+      });
+      return {
+        ok: false,
+        error: '🚨 Archivage automatique bloque par l anti-rafale : ' + burst.reason,
+      };
+    }
+  }
+
+  return { ok: true };
 }
 
 async function createApprovalRequest({
@@ -227,11 +339,18 @@ async function createApprovalRequest({
       let archiveRes;
       try {
         const targetCh = guild?.channels?.cache?.get?.(approval.targetChannelId) || null;
-        const prot = targetCh
-          ? antiNuke.checkProtectedChannel(targetCh, guild, { actionLogs, member: null })
-          : { protected: false };
-        if (prot.protected) {
-          archiveRes = { ok: false, error: '🛡️ Archivage interdit : ' + prot.reason };
+        const preCheck = await authorizeAutoArchive({
+          guild,
+          requester,
+          interaction,
+          channel,
+          approval,
+          toolName: 'archive_channel',
+          requiredPermission: 'ManageChannels',
+          targetChannel: targetCh,
+        });
+        if (!preCheck.ok) {
+          archiveRes = preCheck;
         } else {
           archiveRes = await archiveChannel(guild, approval.targetChannelId);
         }
@@ -240,25 +359,6 @@ async function createApprovalRequest({
       }
 
       if (archiveRes.ok) {
-        if (requester?.id && !isGuildOwner(guild, { id: requester.id })) {
-          const burst = antiNuke.recordBurstActivity(
-            guild,
-            { id: requester.id },
-            { toolName: 'archive_channel' }
-          );
-          if (burst.blocked) {
-            await actionLogs.logSecurityAlert({
-              guild,
-              client: interaction?.client || null,
-              actorId: requester.id,
-              channelId: channel.id,
-              title: '🚨 Anti-Rafale declenche (auto-archivage)',
-              reason: burst.reason,
-              details: `Outil : archive_channel (${approval.title})`,
-              lockedMinutes: 10,
-            });
-          }
-        }
         timeoutCard = buildV2Card({
           color: COLORS.NEUTRAL,
           title: '📦 CIVIS — Salon archive',
@@ -336,31 +436,27 @@ async function createApprovalRequest({
     } else if (approval.onTimeoutAction === 'archive_role' && approval.targetRoleId) {
       let archiveRes;
       try {
-        archiveRes = await archiveRole(guild, approval.targetRoleId);
+        const targetRole = guild?.roles?.cache?.get?.(approval.targetRoleId) || null;
+        const preCheck = await authorizeAutoArchive({
+          guild,
+          requester,
+          interaction,
+          channel,
+          approval,
+          toolName: 'archive_role',
+          requiredPermission: 'ManageRoles',
+          targetRole,
+        });
+        if (!preCheck.ok) {
+          archiveRes = preCheck;
+        } else {
+          archiveRes = await archiveRole(guild, approval.targetRoleId);
+        }
       } catch (err) {
         archiveRes = { ok: false, error: err.message };
       }
 
       if (archiveRes.ok) {
-        if (requester?.id && !isGuildOwner(guild, { id: requester.id })) {
-          const burst = antiNuke.recordBurstActivity(
-            guild,
-            { id: requester.id },
-            { toolName: 'archive_role' }
-          );
-          if (burst.blocked) {
-            await actionLogs.logSecurityAlert({
-              guild,
-              client: interaction?.client || null,
-              actorId: requester.id,
-              channelId: channel.id,
-              title: '🚨 Anti-Rafale declenche (auto-archivage)',
-              reason: burst.reason,
-              details: `Outil : archive_role (${approval.title})`,
-              lockedMinutes: 10,
-            });
-          }
-        }
         timeoutCard = buildV2Card({
           color: COLORS.NEUTRAL,
           title: '📦 CIVIS — Role archive',
@@ -423,6 +519,105 @@ async function createApprovalRequest({
           toolName: 'archive_role',
           args: {
             role_id: approval.targetRoleId,
+            original_tool: approval.toolName,
+            original_args: approval.args,
+          },
+          error: archiveRes.error || 'Erreur inconnue',
+          requesterId: requester.id,
+          executorId: null,
+          channelId: channel.id,
+          userText: approval.userText || '',
+          stats: current.stats || null,
+          requestId,
+        });
+      }
+    } else if (
+      approval.onTimeoutAction === 'archive_automod_rule' &&
+      approval.targetAutoModRuleId
+    ) {
+      let archiveRes;
+      try {
+        const preCheck = await authorizeAutoArchive({
+          guild,
+          requester,
+          interaction,
+          channel,
+          approval,
+          toolName: 'archive_automod_rule',
+          requiredPermission: 'ManageGuild',
+        });
+        if (!preCheck.ok) {
+          archiveRes = preCheck;
+        } else {
+          archiveRes = await archiveAutoModRule(guild, approval.targetAutoModRuleId);
+        }
+      } catch (err) {
+        archiveRes = { ok: false, error: err.message };
+      }
+
+      if (archiveRes.ok) {
+        timeoutCard = buildV2Card({
+          color: COLORS.NEUTRAL,
+          title: '📦 CIVIS — Regle AutoMod archivee',
+          sections: [
+            'Aucune confirmation recue dans le delai pour la demande de <@' +
+              requester.id +
+              '>.',
+            { heading: '📌 Action', body: approval.title },
+            { heading: '✅ Resultat', body: archiveRes.result.slice(0, 1024) },
+          ],
+          footer: `🦊 CIVIS • ${formatDiscordTimestamp(Date.now(), 't')}`,
+          actionRows: [disabledRow],
+        });
+
+        memory.addActionMessage(channel.id, requester.id, {
+          role: 'assistant',
+          content: archiveRes.result,
+        });
+
+        await actionLogs.logAction({
+          guild,
+          client: interaction?.client || null,
+          trigger: 'approval_timeout',
+          ok: true,
+          toolName: 'archive_automod_rule',
+          args: {
+            rule_id: approval.targetAutoModRuleId,
+            original_tool: approval.toolName,
+            original_args: approval.args,
+          },
+          result: archiveRes.result,
+          requesterId: requester.id,
+          executorId: null,
+          channelId: channel.id,
+          userText: approval.userText || '',
+          stats: current.stats || null,
+          requestId,
+        });
+      } else {
+        timeoutCard = buildV2Card({
+          color: COLORS.DANGER,
+          title: '❌ CIVIS — Echec de l archivage',
+          sections: [
+            'Delai expire, mais impossible d archiver la regle AutoMod.',
+            { heading: '📌 Action', body: approval.title },
+            {
+              heading: '❌ Erreur',
+              body: (archiveRes.error || 'Erreur inconnue').slice(0, 1024),
+            },
+          ],
+          footer: `🦊 CIVIS • ${formatDiscordTimestamp(Date.now(), 't')}`,
+          actionRows: [disabledRow],
+        });
+
+        await actionLogs.logAction({
+          guild,
+          client: interaction?.client || null,
+          trigger: 'approval_timeout',
+          ok: false,
+          toolName: 'archive_automod_rule',
+          args: {
+            rule_id: approval.targetAutoModRuleId,
             original_tool: approval.toolName,
             original_args: approval.args,
           },
@@ -543,9 +738,15 @@ async function handleApprovalButton(interaction) {
     return true;
   }
 
-  const targetRole = pending.approval.targetRoleId
-    ? interaction.guild.roles.cache.get(pending.approval.targetRoleId) || null
-    : null;
+  const roleIds = Array.isArray(pending.approval.targetRoleIds) && pending.approval.targetRoleIds.length > 0
+    ? pending.approval.targetRoleIds
+    : pending.approval.targetRoleId
+      ? [pending.approval.targetRoleId]
+      : [];
+  const targetRoles = roleIds
+    .map((id) => interaction.guild.roles.cache.get(id))
+    .filter(Boolean);
+  const targetRole = targetRoles[0] || null;
   const targetChannel = pending.approval.targetChannelId
     ? interaction.guild.channels.cache.get(pending.approval.targetChannelId) || null
     : null;
@@ -557,6 +758,7 @@ async function handleApprovalButton(interaction) {
     requiredPermissions: pending.approval.requiredPermissions,
     targetChannel,
     targetRole,
+    targetRoles,
     requestedPermFlags: pending.approval.requestedPermFlags,
   });
 

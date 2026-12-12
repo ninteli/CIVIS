@@ -1,4 +1,6 @@
 const { validateCustomUrlDns } = require('./user-keys');
+const gemini = require('./gemini');
+const apiUsage = require('./api-usage');
 let undici = null;
 try {
   undici = require('undici');
@@ -9,6 +11,126 @@ try {
 const LLM_URL = process.env.LLM_URL || 'http://127.0.0.1:8080';
 const MAX_LLM_RESPONSE_BYTES = 1024 * 1024; // 1 Mo
 const MAX_LLM_ERROR_BYTES = 64 * 1024; // 64 Ko
+
+function parseEnvInt(raw, fallback, min = 0) {
+  const n = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+}
+
+const DEFAULT_LOCAL_TIMEOUT_MS = parseEnvInt(process.env.LLM_LOCAL_TIMEOUT_MS, 90_000, 1_000);
+const DEFAULT_LOCAL_MAX_CONCURRENT = parseEnvInt(process.env.LLM_LOCAL_MAX_CONCURRENT, 1, 1);
+const DEFAULT_LOCAL_MAX_QUEUE = parseEnvInt(process.env.LLM_LOCAL_MAX_QUEUE, 8, 0);
+const DEFAULT_LOCAL_QUEUE_WAIT_MS = parseEnvInt(process.env.LLM_LOCAL_QUEUE_WAIT_MS, 45_000, 1_000);
+
+function createLocalLlmQueue({
+  maxConcurrent = DEFAULT_LOCAL_MAX_CONCURRENT,
+  maxQueue = DEFAULT_LOCAL_MAX_QUEUE,
+  maxWaitMs = DEFAULT_LOCAL_QUEUE_WAIT_MS,
+} = {}) {
+  const safeMaxConcurrent = Math.max(1, Number.isFinite(maxConcurrent) ? Math.floor(maxConcurrent) : 1);
+  const safeMaxQueue = Math.max(0, Number.isFinite(maxQueue) ? Math.floor(maxQueue) : 0);
+  const safeDefaultWaitMs = Math.max(1, Number.isFinite(maxWaitMs) ? Math.floor(maxWaitMs) : 45_000);
+
+  let active = 0;
+  const queue = [];
+
+  function drain() {
+    while (active < safeMaxConcurrent && queue.length > 0) {
+      const item = queue.shift();
+      if (!item || item.settled) continue;
+      item.settled = true;
+      clearTimeout(item.timer);
+      active += 1;
+      Promise.resolve()
+        .then(() => item.taskFn())
+        .then(item.resolve, item.reject)
+        .finally(() => {
+          active = Math.max(0, active - 1);
+          drain();
+        });
+    }
+  }
+
+  function run(taskFn, { maxWaitMs: overrideWaitMs } = {}) {
+    if (active < safeMaxConcurrent) {
+      active += 1;
+      return Promise.resolve()
+        .then(() => taskFn())
+        .finally(() => {
+          active = Math.max(0, active - 1);
+          drain();
+        });
+    }
+
+    if (queue.length >= safeMaxQueue) {
+      const err = new Error(
+        "File d'attente du serveur IA local saturee (" + queue.length + ' en attente).'
+      );
+      err.status = 503;
+      err.code = 'LOCAL_QUEUE_FULL';
+      err.publicMessage =
+        "⏳ Le serveur IA local est actuellement saturé (file d'attente pleine). Réessaie dans quelques secondes ou configure `/set apikey`.";
+      return Promise.reject(err);
+    }
+
+    const waitMs =
+      overrideWaitMs !== undefined && Number.isFinite(overrideWaitMs) && overrideWaitMs > 0
+        ? Math.floor(overrideWaitMs)
+        : safeDefaultWaitMs;
+
+    return new Promise((resolve, reject) => {
+      const entry = {
+        taskFn,
+        resolve,
+        reject,
+        settled: false,
+        timer: null,
+      };
+      entry.timer = setTimeout(() => {
+        if (entry.settled) return;
+        entry.settled = true;
+        const idx = queue.indexOf(entry);
+        if (idx !== -1) queue.splice(idx, 1);
+        const err = new Error("Delai d'attente depasse dans la file du serveur IA local.");
+        err.status = 503;
+        err.code = 'LOCAL_QUEUE_TIMEOUT';
+        err.publicMessage =
+          "⏳ Temps d'attente dépassé dans la file du serveur IA local. Réessaie dans un instant ou configure `/set apikey`.";
+        reject(err);
+      }, waitMs);
+      entry.timer.unref?.();
+      queue.push(entry);
+    });
+  }
+
+  function getStatus() {
+    return {
+      active,
+      queued: queue.length,
+      maxConcurrent: safeMaxConcurrent,
+      maxQueue: safeMaxQueue,
+    };
+  }
+
+  function reset() {
+    while (queue.length > 0) {
+      const entry = queue.shift();
+      if (entry) {
+        entry.settled = true;
+        clearTimeout(entry.timer);
+        const err = new Error('File d attente LLM locale reinitialisee.');
+        err.status = 503;
+        err.code = 'LOCAL_QUEUE_RESET';
+        entry.reject(err);
+      }
+    }
+    active = 0;
+  }
+
+  return { run, getStatus, reset };
+}
+
+const defaultLocalQueue = createLocalLlmQueue();
 
 const LOCAL_MODELS = {
   chat: process.env.LLM_CHAT_MODEL || 'gemma3:1B',
@@ -62,13 +184,13 @@ function normalizeAlternatingMessages(messages) {
 }
 
 const NON_CHAT_MODEL_RE =
-  /(embed|imagen|veo|tts|whisper|audio|transcribe|moderation|dall-e|sora|realtime|aqa|image|robotics|computer-use|babbage|davinci|speech|live)/i;
+  /(embed|imagen|veo|omni|tts|whisper|audio|transcribe|moderation|dall-e|sora|realtime|aqa|image|robotics|computer-use|babbage|davinci|speech|live)/i;
 
 const FALLBACK_REASONS = {
   QUOTA: 'limite de quota avec le modèle API personnalisé',
   HIGH_USAGE: 'impossible d\'utiliser le modèle API par fort usage',
   INVALID_KEY: 'clé API incorrecte, merci de reconfigurer la clé API',
-  MODEL_NOT_FOUND: 'modèle API ou endpoint introuvable (utilise /apikey model)',
+  MODEL_NOT_FOUND: 'modèle API ou endpoint introuvable (utilise /apikey)',
   TIMEOUT: 'délai de réponse dépassé sur le modèle API',
   NETWORK: 'erreur réseau vers le serveur API',
 };
@@ -158,6 +280,8 @@ async function readResponseTextWithLimit(res, maxBytes) {
       }
       const err = new Error('Reponse HTTP trop volumineuse (' + declaredLen + ' octets).');
       err.apiMessage = 'Réponse serveur trop volumineuse';
+      err.code = 'RESPONSE_TOO_LARGE';
+      err.byteLength = declaredLen;
       throw err;
     }
   }
@@ -180,6 +304,8 @@ async function readResponseTextWithLimit(res, maxBytes) {
           }
           const err = new Error('Reponse HTTP trop volumineuse (> ' + maxBytes + ' octets).');
           err.apiMessage = 'Réponse serveur trop volumineuse';
+          err.code = 'RESPONSE_TOO_LARGE';
+          err.byteLength = totalBytes;
           throw err;
         }
         chunks.push(buf);
@@ -194,6 +320,8 @@ async function readResponseTextWithLimit(res, maxBytes) {
     if (byteLen > maxBytes) {
       const err = new Error('Reponse HTTP trop volumineuse (' + byteLen + ' octets).');
       err.apiMessage = 'Réponse serveur trop volumineuse';
+      err.code = 'RESPONSE_TOO_LARGE';
+      err.byteLength = byteLen;
       throw err;
     }
     return text;
@@ -255,6 +383,7 @@ async function callOpenAICompatible({
     const err = new Error('LLM HTTP ' + res.status + (apiMessage ? ': ' + apiMessage : ''));
     err.status = res.status;
     err.apiMessage = apiMessage;
+    err.responseHeaders = res.headers || null;
     throw err;
   }
 
@@ -268,6 +397,7 @@ async function callOpenAICompatible({
 
   return {
     content,
+    headers: res.headers || null,
     stats: {
       model: data.model || model || null,
       elapsedMs,
@@ -291,22 +421,36 @@ async function assertSafeCustomEndpoint(userConfig, { fetchFn, lookupFn } = {}) 
   return check;
 }
 
-async function withPinnedCustomFetch(userConfig, { fetchFn, lookupFn } = {}, runner) {
+async function withPinnedCustomFetch(
+  userConfig,
+  { fetchFn, lookupFn, undiciImpl } = {},
+  runner
+) {
   const endpointCheck = await assertSafeCustomEndpoint(userConfig, { fetchFn, lookupFn });
-  if (
-    fetchFn ||
-    !userConfig ||
-    userConfig.provider !== 'custom' ||
-    !endpointCheck?.addresses?.length ||
-    !undici?.Agent ||
-    !undici?.fetch
-  ) {
+  if (fetchFn || !userConfig || userConfig.provider !== 'custom') {
     return runner(fetchFn || fetch, undefined);
+  }
+
+  if (!endpointCheck?.addresses?.length) {
+    const err = new Error(
+      'Impossible de resoudre une adresse IP publique valide pour l URL personnalisee.'
+    );
+    err.apiMessage = 'Impossible de résoudre une adresse IP publique valide pour l’URL personnalisée.';
+    throw err;
+  }
+
+  const undiciMod = undiciImpl !== undefined ? undiciImpl : undici;
+  if (!undiciMod?.Agent || !undiciMod?.fetch) {
+    const err = new Error(
+      'Protection anti-SSRF (DNS pinning undici) indisponible : requete vers fournisseur personnalise bloquee par securite.'
+    );
+    err.apiMessage = 'Protection anti-SSRF indisponible pour fournisseur personnalisé';
+    throw err;
   }
 
   const expectedHost = new URL(userConfig.baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const pinnedAddresses = endpointCheck.addresses;
-  const agent = new undici.Agent({
+  const agent = new undiciMod.Agent({
     connect: {
       lookup(hostname, options, callback) {
         const cleanHost = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
@@ -324,7 +468,7 @@ async function withPinnedCustomFetch(userConfig, { fetchFn, lookupFn } = {}, run
   });
 
   try {
-    return await runner(undici.fetch, agent);
+    return await runner(undiciMod.fetch, agent);
   } finally {
     await agent.close().catch(() => {});
   }
@@ -336,6 +480,18 @@ async function listAvailableModels(
 ) {
   if (!userConfig || !userConfig.baseUrl || !userConfig.apiKey) {
     return { ok: false, status: null, error: 'Configuration API incomplete.' };
+  }
+
+  if (userConfig.provider === 'gemini') {
+    return gemini.listGeminiModels(userConfig, {
+      timeoutMs,
+      fetchFn: fetchFn || fetch,
+      readResponseTextWithLimit,
+      extractSafeApiErrorMessage,
+      maxResponseBytes: MAX_LLM_RESPONSE_BYTES,
+      maxErrorBytes: MAX_LLM_ERROR_BYTES,
+      classifyApiError,
+    });
   }
 
   const endpoint = String(userConfig.baseUrl).replace(/\/+$/, '') + '/models';
@@ -427,20 +583,7 @@ function rankWithPriorityList(list, preferredIds, patternRe) {
 }
 
 function scoreGeminiModel(id) {
-  const lower = id.toLowerCase();
-  const verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
-  const version = verMatch ? parseFloat(verMatch[1]) : 0;
-  const isFlash = lower.includes('flash');
-  const isPro = lower.includes('pro');
-  const isLite = lower.includes('lite');
-  const isUnstable = /\b(exp|preview)\b|-\d{3,}/i.test(lower);
-
-  return (
-    (isFlash ? 50000 : isPro ? 20000 : 0) +
-    Math.round(version * 1000) +
-    (isLite ? 0 : 20) +
-    (isUnstable ? 0 : 10)
-  );
+  return gemini.scoreGeminiModel(id);
 }
 
 function pickCandidateModels(provider, modelIds) {
@@ -488,6 +631,18 @@ function pickCandidateModels(provider, modelIds) {
 }
 
 async function testUserConfig(userConfig, { timeoutMs = 15_000, fetchFn, lookupFn } = {}) {
+  if (userConfig && userConfig.provider === 'gemini') {
+    return gemini.testGeminiConfig(userConfig, {
+      timeoutMs,
+      fetchFn: fetchFn || fetch,
+      classifyApiError,
+      readResponseTextWithLimit,
+      extractSafeApiErrorMessage,
+      maxResponseBytes: MAX_LLM_RESPONSE_BYTES,
+      maxErrorBytes: MAX_LLM_ERROR_BYTES,
+    });
+  }
+
   try {
     const res = await withPinnedCustomFetch(
       userConfig,
@@ -611,16 +766,24 @@ async function chat(messages, options = {}) {
   async function invokeLocalLLM(fallbackMeta = null) {
     const normalizedMessages = normalizeAlternatingMessages(messages);
     const localApiKey = (process.env.LLM_API_KEY || '').trim() || undefined;
-    const localRes = await callOpenAICompatible({
-      url: LLM_URL + '/v1',
-      apiKey: localApiKey,
-      model: localModel,
-      messages: normalizedMessages,
-      maxTokens: resolvedMaxTokens,
-      temperature: resolvedTemperature,
-      timeoutMs: options.localTimeoutMs ?? 0,
-      fetchFn: fetchImpl,
-    });
+    const localTimeoutMs =
+      options.localTimeoutMs !== undefined ? options.localTimeoutMs : DEFAULT_LOCAL_TIMEOUT_MS;
+    const queue = options.localQueue || defaultLocalQueue;
+    const execLocalCall = () =>
+      callOpenAICompatible({
+        url: LLM_URL + '/v1',
+        apiKey: localApiKey,
+        model: localModel,
+        messages: normalizedMessages,
+        maxTokens: resolvedMaxTokens,
+        temperature: resolvedTemperature,
+        timeoutMs: localTimeoutMs,
+        fetchFn: fetchImpl,
+      });
+    const localRes =
+      options.bypassLocalQueue === true
+        ? await execLocalCall()
+        : await queue.run(execLocalCall, { maxWaitMs: options.localQueueWaitMs });
 
     const baseStats = {
       ...localRes.stats,
@@ -630,15 +793,19 @@ async function chat(messages, options = {}) {
     };
 
     if (fallbackMeta) {
+      const fallbackStats = {
+        ...baseStats,
+        source: 'local_fallback',
+        provider: 'IA locale',
+        fallbackProvider: fallbackMeta.providerLabel || 'API',
+        fallbackReason: fallbackMeta.reason,
+      };
+      if (Array.isArray(fallbackMeta.cascadePath) && fallbackMeta.cascadePath.length > 0) {
+        fallbackStats.cascadePath = fallbackMeta.cascadePath;
+      }
       return {
         content: localRes.content,
-        stats: {
-          ...baseStats,
-          source: 'local_fallback',
-          provider: 'IA locale',
-          fallbackProvider: fallbackMeta.providerLabel || 'API',
-          fallbackReason: fallbackMeta.reason,
-        },
+        stats: fallbackStats,
       };
     }
 
@@ -665,6 +832,65 @@ async function chat(messages, options = {}) {
   }
 
   if (userConfig && userConfig.baseUrl && userConfig.apiKey) {
+    if (userConfig.provider === 'gemini') {
+      try {
+        const gemRes = await gemini.chatWithCascade(messages, {
+          userConfig,
+          maxTokens: resolvedMaxTokens,
+          temperature: resolvedTemperature,
+          localRole,
+          userId: options.userId || userConfig.userId || null,
+          timeoutMs: options.timeoutMs ?? 25_000,
+          fetchFn: options.fetchFn || fetch,
+          sleepFn: options.sleepFn,
+          nowFn: options.nowFn,
+          randomFn: options.randomFn,
+          classifyApiError,
+          readResponseTextWithLimit,
+          extractSafeApiErrorMessage,
+          maxResponseBytes: MAX_LLM_RESPONSE_BYTES,
+          maxErrorBytes: MAX_LLM_ERROR_BYTES,
+        });
+
+        if (gemRes.stats?.cascade) {
+          console.warn(
+            '[llm] Cascade Gemini : ' +
+              gemRes.stats.cascade.path.join(' -> ') +
+              ' (' +
+              gemRes.stats.cascade.reason +
+              ')'
+          );
+        }
+
+        return gemRes;
+      } catch (err) {
+        const reason = err?.primaryReason || classifyApiError(err, err?.status);
+        const cascadeInfo =
+          Array.isArray(err?.cascadePath) && err.cascadePath.length > 1
+            ? ', cascade=' + err.cascadePath.join('->')
+            : '';
+        console.warn(
+          '[llm] Echec API Gemini (' +
+            userConfig.label +
+            ', modele ' +
+            userConfig.model +
+            cascadeInfo +
+            ') : ' +
+            reason +
+            (err?.apiMessage ? ' | ' + err.apiMessage : '') +
+            ' -> bascule sur IA locale'
+        );
+
+        return invokeLocalLLM({
+          reason,
+          providerLabel: userConfig.label,
+          cascadePath: Array.isArray(err?.cascadePath) ? err.cascadePath : null,
+        });
+      }
+    }
+
+    const trackingUserId = options.userId || userConfig.userId || null;
+
     try {
       const ext = await withPinnedCustomFetch(
         userConfig,
@@ -683,6 +909,18 @@ async function chat(messages, options = {}) {
           })
       );
 
+      if (trackingUserId) {
+        apiUsage.recordApiCall({
+          userId: trackingUserId,
+          provider: userConfig.provider,
+          model: ext.stats.model || userConfig.model,
+          ok: true,
+          statusCode: 200,
+          stats: ext.stats,
+          headers: ext.headers || null,
+        });
+      }
+
       return {
         content: ext.content,
         stats: {
@@ -693,6 +931,16 @@ async function chat(messages, options = {}) {
         },
       };
     } catch (err) {
+      if (trackingUserId) {
+        apiUsage.recordApiCall({
+          userId: trackingUserId,
+          provider: userConfig.provider,
+          model: userConfig.model,
+          ok: false,
+          statusCode: err?.status ?? null,
+          headers: err?.responseHeaders ?? null,
+        });
+      }
       const reason = classifyApiError(err, err?.status);
       console.warn(
         '[llm] Echec API externe (' +
@@ -720,9 +968,14 @@ module.exports = {
   LOCAL_KEEP_ALIVE,
   MAX_LLM_RESPONSE_BYTES,
   MAX_LLM_ERROR_BYTES,
+  DEFAULT_LOCAL_TIMEOUT_MS,
   FALLBACK_REASONS,
   resolveLocalModel,
   normalizeAlternatingMessages,
+  readResponseTextWithLimit,
+  withPinnedCustomFetch,
+  createLocalLlmQueue,
+  defaultLocalQueue,
   chat,
   classifyApiError,
   extractSafeApiErrorMessage,
@@ -730,4 +983,6 @@ module.exports = {
   pickCandidateModels,
   testUserConfig,
   verifyAndResolveModel,
+  buildGeminiCascadeChain: gemini.buildGeminiCascadeChain,
+  clearGeminiCooldowns: gemini.clearCooldowns,
 };

@@ -1,4 +1,5 @@
 const { actionTools } = require('../agent/tools');
+const { readResponseTextWithLimit } = require('../agent/llm');
 const {
   MAX_IMPORT_PLAN_STEPS,
   MAX_IMPORT_RAW_PLAN_STEPS,
@@ -42,6 +43,13 @@ function buildAiJsonGuideMarkdown() {
   lines.push('- N\'invente aucun outil ni aucun nom de permission Discord (utilise les noms officiels `discord.js` : `ViewChannel`, `SendMessages`, `ReadMessageHistory`, `Connect`, `Speak`, `ManageMessages`, `ManageChannels`, `ManageRoles`, `KickMembers`, `BanMembers`, etc.).');
   lines.push('- Pour modifier les permissions de toute une catégorie, cible la catégorie directement avec `set_channel_permissions` et `"target_type": "category"`.');
   lines.push('- Privilégie `archive_channel` / `archive_role` plutôt que `delete_channel` / `delete_role` sauf demande explicite de suppression définitive.');
+  lines.push('- **Onboarding & Salons et rôles** : le serveur doit être en mode Communauté. L\'activation (`configure_onboarding`) requiert au moins **7 salons par défaut** dont **5 autorisant `@everyone` à écrire** (en mode `default`, ou couverts avec les questions en mode `advanced`).');
+  lines.push('- **Sécurité Onboarding** : n\'attribue jamais `@everyone`, un rôle géré (bot/boost) ou un rôle ayant des permissions d\'administration/modération (`Administrator`, `ManageGuild`, `ManageRoles`, `ManageChannels`, `KickMembers`, `BanMembers`, `ModerateMembers`, etc.) dans les options auto-attribuables.');
+  lines.push('- Réutilise les IDs des questions et options Onboarding fournis dans l\'export Markdown pour les modifier ou cibler une option précise (`manage_onboarding_option`).');
+  lines.push('- Note : les tâches de départ du Guide du serveur (*New Member Actions*) ne sont pas modifiables via l\'API publique Discord.');
+  lines.push('- **AutoMod** : `create_automod_rule`, `modify_automod_rule`, `archive_automod_rule` et `delete_automod_rule` gèrent les 5 déclencheurs (`keyword`, `spam`, `keyword_preset`, `mention_spam`, `member_profile`). Quotas Discord : `keyword` (6), `spam` (1), `keyword_preset` (1), `mention_spam` (1), `member_profile` (1).');
+  lines.push('- **Rotation & Sécurité AutoMod** : privilégie `archive_automod_rule` plutôt que `delete_automod_rule` ; en cas de quota plein à la création, CIVIS exporte automatiquement la plus ancienne règle archivée en `.md` dans les logs avant de la supprimer. N\'exempte jamais `@everyone` et n\'utilise pas `timeout` sur `spam`/`keyword_preset`/`member_profile` (`member_profile` requiert `block_member_interaction`). Réutilise les IDs des règles AutoMod de l\'export Markdown.');
+  lines.push('- **Événements planifiés** : `create_event`, `modify_event` et `delete_event` gèrent le titre (`title`), la description (`description`), le lieu (`location` : adresse/texte externe ou nom/ID de salon vocal/conférence), le début (`start_time`) et la fin (`end_time`). Utilise le format ISO 8601 avec fuseau (ex: `2026-12-01T20:00:00+01:00`). `end_time` est obligatoire pour un lieu externe (`external`). Réutilise les IDs des événements présents dans l\'export Markdown pour `modify_event` / `delete_event`.');
   lines.push('- Renvoie uniquement du JSON valide (ou dans un bloc ` ```json ... ``` `), enregistrable en fichier `.json` pour `/import fichier:<fichier.json>`.');
   lines.push('');
   lines.push('### Outils CIVIS disponibles');
@@ -214,10 +222,11 @@ async function fetchAttachmentText(attachment, { fetchFn = global.fetch, timeout
       };
     }
 
-    const contentLengthHeader = res.headers?.get?.('content-length');
-    if (contentLengthHeader) {
-      const declaredLen = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(declaredLen) && declaredLen > MAX_IMPORT_BYTES) {
+    let text;
+    try {
+      text = await readResponseTextWithLimit(res, MAX_IMPORT_BYTES);
+    } catch (sizeErr) {
+      if (sizeErr?.code === 'RESPONSE_TOO_LARGE') {
         return {
           ok: false,
           error:
@@ -226,19 +235,13 @@ async function fetchAttachmentText(attachment, { fetchFn = global.fetch, timeout
             ' Ko.',
         };
       }
+      throw sizeErr;
     }
 
-    const text = await res.text();
-    const byteLen = Buffer.byteLength(text, 'utf8');
-    if (byteLen > MAX_IMPORT_BYTES) {
+    if (text === null) {
       return {
         ok: false,
-        error:
-          'Fichier trop volumineux (' +
-          Math.round(byteLen / 1024) +
-          ' Ko). Taille maximale autorisee : ' +
-          Math.round(MAX_IMPORT_BYTES / 1024) +
-          ' Ko.',
+        error: 'Contenu de la piece jointe illisible.',
       };
     }
 

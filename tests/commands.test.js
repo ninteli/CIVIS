@@ -51,6 +51,23 @@ describe('Enregistrement des commandes slash (commands.js)', () => {
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes('export'), 'La commande /export doit etre enregistree');
     assert.ok(names.includes('import'), 'La commande /import doit etre enregistree');
+    assert.ok(names.includes('brouillon'), 'La commande /brouillon doit etre enregistree');
+    assert.ok(names.includes('Demander à CIVIS…'), 'Menu contextuel Demander a CIVIS doit etre enregistre');
+    assert.ok(names.includes('Résumer / Expliquer'), 'Menu contextuel Resumer / Expliquer doit etre enregistre');
+    assert.ok(names.includes('Traduire'), 'Menu contextuel Traduire doit etre enregistre');
+
+    for (const cmd of globalCalls[0]) {
+      assert.deepEqual(
+        cmd.integration_types,
+        [0, 1],
+        `La commande "${cmd.name}" doit supporter GuildInstall (0) et UserInstall (1)`
+      );
+      assert.deepEqual(
+        cmd.contexts,
+        [0, 1, 2],
+        `La commande "${cmd.name}" doit supporter Guild (0), BotDM (1) et PrivateChannel (2)`
+      );
+    }
 
     assert.deepEqual(guildCalls, [
       { guild: 'guild-1', data: [] },

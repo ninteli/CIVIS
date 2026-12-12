@@ -1,9 +1,9 @@
 {
-  "version": "1.1.0",
-  "baseVersion": "1.1.0",
+  "version": "1.2.0",
+  "baseVersion": "1.2.0",
   "date": null,
   "build": null,
-  "hash": "8943e9a03f8ba14980a7613f05ab1eec932c6742590d7ac82408afc331e3126d",
+  "hash": "89bf2a9d5b4046f4aed307a50ab67737a8e12d881712a97db5188de8e85f29b7",
   "gitCommit": null,
-  "updatedAt": "2026-11-28T16:30:00.000Z"
+  "updatedAt": "2026-12-12T06:42:00.000Z"
 }

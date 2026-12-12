@@ -13,6 +13,9 @@ function sanitizePublicError(
   _err,
   fallback = 'Une erreur interne est survenue. Reessaie dans quelques instants.'
 ) {
+  if (_err && typeof _err.publicMessage === 'string' && _err.publicMessage.trim()) {
+    return _err.publicMessage.trim();
+  }
   return String(fallback || 'Une erreur interne est survenue. Reessaie dans quelques instants.');
 }
 
@@ -36,11 +39,30 @@ function buildActionPrefix(toolName, toolArgs) {
       (toolArgs.target_type === 'category' || (!toolArgs.channel && toolArgs.category))
     ) {
       detail = ' -> categorie "' + (toolArgs.channel || toolArgs.category) + '"';
+    } else if (toolArgs.event) {
+      const nextTitle = toolArgs.title || toolArgs.new_title || toolArgs.name;
+      detail =
+        ' -> evenement "' +
+        toolArgs.event +
+        '"' +
+        (nextTitle ? ' -> "' + nextTitle + '"' : '');
     } else if (toolArgs.name) detail = ' -> ' + toolArgs.name;
     else if (toolArgs.query) detail = ' -> "' + toolArgs.query + '"';
     else if (toolArgs.channel) detail = ' -> #' + toolArgs.channel;
     else if (toolArgs.role) detail = ' -> @' + toolArgs.role;
     else if (toolArgs.user) detail = ' -> @' + toolArgs.user;
+    else if (toolArgs.rule) detail = ' -> regle "' + toolArgs.rule + '"';
+    else if (toolArgs.title && toolArgs.prompt) {
+      detail = ' -> "' + toolArgs.prompt + '" (' + (toolArgs.action || 'maj') + ': "' + toolArgs.title + '")';
+    } else if (toolArgs.title) detail = ' -> "' + toolArgs.title + '"';
+    else if (toolArgs.prompt) {
+      detail = ' -> "' + toolArgs.prompt + '"' + (toolArgs.action ? ' (' + toolArgs.action + ')' : '');
+    } else if (toolArgs.action) detail = ' -> ' + toolArgs.action;
+    else if (toolArgs.channels_action) detail = ' -> ' + toolArgs.channels_action;
+    else if (toolArgs.mode) detail = ' -> mode ' + toolArgs.mode;
+    else if (typeof toolArgs.enabled === 'boolean') {
+      detail = ' -> ' + (toolArgs.enabled ? 'activer' : 'desactiver');
+    }
   }
   return '-# Action : ' + toolName + detail + '\n';
 }
@@ -54,11 +76,30 @@ function formatActionPill(toolName, toolArgs) {
       (toolArgs.target_type === 'category' || (!toolArgs.channel && toolArgs.category))
     ) {
       detail = ' → categorie "' + (toolArgs.channel || toolArgs.category) + '"';
+    } else if (toolArgs.event) {
+      const nextTitle = toolArgs.title || toolArgs.new_title || toolArgs.name;
+      detail =
+        ' → evenement **"' +
+        toolArgs.event +
+        '"**' +
+        (nextTitle ? ' → **"' + nextTitle + '"**' : '');
     } else if (toolArgs.name) detail = ' → **' + toolArgs.name + '**';
     else if (toolArgs.query) detail = ' → `"' + toolArgs.query + '"`';
     else if (toolArgs.channel) detail = ' → **#' + toolArgs.channel + '**';
     else if (toolArgs.role) detail = ' → **@' + toolArgs.role + '**';
     else if (toolArgs.user) detail = ' → **@' + toolArgs.user + '**';
+    else if (toolArgs.rule) detail = ' → regle **"' + toolArgs.rule + '"**';
+    else if (toolArgs.title && toolArgs.prompt) {
+      detail = ' → **"' + toolArgs.prompt + '"** (' + (toolArgs.action || 'maj') + ' : **' + toolArgs.title + '**)';
+    } else if (toolArgs.title) detail = ' → **"' + toolArgs.title + '"**';
+    else if (toolArgs.prompt) {
+      detail = ' → **"' + toolArgs.prompt + '"**' + (toolArgs.action ? ' (' + toolArgs.action + ')' : '');
+    } else if (toolArgs.action) detail = ' → `' + toolArgs.action + '`';
+    else if (toolArgs.channels_action) detail = ' → `' + toolArgs.channels_action + '`';
+    else if (toolArgs.mode) detail = ' → mode `' + toolArgs.mode + '`';
+    else if (typeof toolArgs.enabled === 'boolean') {
+      detail = ' → ' + (toolArgs.enabled ? 'activer' : 'desactiver');
+    }
   }
   return '🛠️ **Outil** : `' + toolName + '`' + detail;
 }
@@ -66,16 +107,29 @@ function formatActionPill(toolName, toolArgs) {
 function buildFallbackNotice(stats) {
   if (stats && stats.source === 'local_fallback') {
     const reason = stats.fallbackReason || 'API indisponible';
+    const cascadeSuffix =
+      Array.isArray(stats.cascadePath) && stats.cascadePath.length > 1
+        ? ' — cascade tentée : ' + stats.cascadePath.map((m) => '`' + m + '`').join(' → ')
+        : '';
     if (stats.fallbackProvider) {
       return (
         '\n-# Réponse via le modèle local (API ' +
         stats.fallbackProvider +
         ' : ' +
         reason +
+        cascadeSuffix +
         ')'
       );
     }
-    return '\n-# Réponse via le modèle local (' + reason + ')';
+    return '\n-# Réponse via le modèle local (' + reason + cascadeSuffix + ')';
+  }
+  if (stats && stats.source === 'api' && stats.cascade && stats.cascade.fromModel && stats.cascade.toModel) {
+    const chain =
+      Array.isArray(stats.cascade.path) && stats.cascade.path.length >= 2
+        ? stats.cascade.path.map((m) => '`' + m + '`').join(' → ')
+        : '`' + stats.cascade.fromModel + '` → `' + stats.cascade.toModel + '`';
+    const reason = stats.cascade.reason || "impossible d'utiliser le modèle API par fort usage";
+    return '\n-# ⚠️ Cascade Gemini : ' + chain + ' (' + reason + ')';
   }
   return '';
 }
@@ -98,6 +152,9 @@ function composeDiscordReply(prefix, content, notice, maxLength = 2000) {
 
 function formatSourceLabelForDebug(stats) {
   if (stats?.source === 'api') {
+    if (stats.cascade?.fromModel) {
+      return 'API (' + (stats.provider || 'externe') + ' — cascade depuis ' + stats.cascade.fromModel + ')';
+    }
     return 'API (' + (stats.provider || 'externe') + ')';
   }
   if (stats?.source === 'local_fallback') {
@@ -112,14 +169,22 @@ function formatSourceLabelForDebug(stats) {
   return 'IA locale gratuite';
 }
 
-function buildDebugEmbed(reply, stats, question, usedTool = null) {
+function buildDebugEmbed(reply, stats, question, usedTool = null, actionRows = []) {
   const modelName = stats?.model ? String(stats.model).split('/').pop() : '-';
   const speedText = stats?.tokensPerSecond ? stats.tokensPerSecond.toFixed(2) + ' tok/s' : '-';
   const promptTok = stats?.promptTokens ?? '?';
   const genTok = stats?.completionTokens ?? '?';
+  const extraTokParts = [];
+  if (Number.isFinite(stats?.thoughtTokens)) {
+    extraTokParts.push(`think \`${stats.thoughtTokens}\``);
+  }
+  if (Number.isFinite(stats?.cachedTokens) && stats.cachedTokens > 0) {
+    extraTokParts.push(`cache \`${stats.cachedTokens}\``);
+  }
+  const extraTokSuffix = extraTokParts.length > 0 ? ' | ' + extraTokParts.join(' | ') : '';
   const telemetry = [
     `⏱️ **Temps** : \`${stats?.elapsedMs || 0} ms\`  •  ⚡ **Vitesse** : \`${speedText}\``,
-    `🧮 **Tokens** : prompt \`${promptTok}\` | gen \`${genTok}\``,
+    `🧮 **Tokens** : prompt \`${promptTok}\` | gen \`${genTok}\`${extraTokSuffix}`,
     `🤖 **Modèle** : \`${modelName}\`  •  🔌 **Source** : ${formatSourceLabelForDebug(stats)}`,
   ];
   if (usedTool) {
@@ -138,6 +203,7 @@ function buildDebugEmbed(reply, stats, question, usedTool = null) {
     sections: [String(reply || '—'), telemetry.join('\n')],
     footer,
     notice: fallbackLine || null,
+    actionRows: Array.isArray(actionRows) ? actionRows : [],
   });
 }
 
@@ -189,10 +255,13 @@ function buildChatReplyPayload({
   isDebug = false,
   mode = 'chat',
   actionOk = true,
+  ephemeral = false,
+  actionRows = [],
 } = {}) {
+  const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
   if (isDebug) {
-    const card = buildDebugEmbed(content, stats, question, usedTool);
-    return buildV2Message(card, { allowedMentions: SAFE_ALLOWED_MENTIONS });
+    const card = buildDebugEmbed(content, stats, question, usedTool, validRows);
+    return buildV2Message(card, { ephemeral, allowedMentions: SAFE_ALLOWED_MENTIONS });
   }
 
   let color = COLORS.PRIMARY;
@@ -221,9 +290,10 @@ function buildChatReplyPayload({
     subtitle,
     sections: [String(content || '—')],
     notice: fallbackLine || null,
+    actionRows: validRows,
   });
 
-  return buildV2Message(card, { allowedMentions: SAFE_ALLOWED_MENTIONS });
+  return buildV2Message(card, { ephemeral, allowedMentions: SAFE_ALLOWED_MENTIONS });
 }
 
 module.exports = {

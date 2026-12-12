@@ -700,7 +700,7 @@ describe('Systeme de logs automatiques et webhook (action-logs.js)', () => {
     assert.ok(planLogText.includes('fallback'));
   });
 
-  it('/logs commande slash : bloque les non-admins et valide /logs status et /logs webhook invalide', async () => {
+  it('/logs commande slash : bloque les non-admins et ouvre le panneau interactif V2 avec detection auto', async () => {
     const guild = createMockGuild({ id: 'hermetic-cmd-guild-1' });
     const logsChan = createMockTextChannel({ id: 'c-cmd-logs', name: 'logs' });
     guild.channels.cache.set(logsChan.id, logsChan);
@@ -710,13 +710,13 @@ describe('Systeme de logs automatiques et webhook (action-logs.js)', () => {
       isButton: () => false,
       isModalSubmit: () => false,
       isChatInputCommand: () => true,
-      commandName: 'logs',
+      commandName: 'set',
+      options: { getSubcommand: () => 'logs' },
       guild,
       channel: logsChan,
       user: { id: 'regular-user', username: 'user' },
       member: createMockMember({ id: 'regular-user', perms: ['SendMessages'] }),
       client: { user: { id: 'bot-1' } },
-      options: { getSubcommand: () => 'status' },
       async reply(msg) {
         replies.push(msg);
       },
@@ -731,13 +731,13 @@ describe('Systeme de logs automatiques et webhook (action-logs.js)', () => {
       isButton: () => false,
       isModalSubmit: () => false,
       isChatInputCommand: () => true,
-      commandName: 'logs',
+      commandName: 'set',
+      options: { getSubcommand: () => 'logs' },
       guild,
       channel: logsChan,
       user: { id: 'admin-1', username: 'admin' },
       member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
       client: { user: { id: 'bot-1' } },
-      options: { getSubcommand: () => 'status' },
       async reply(msg) {
         adminReplies.push(msg);
       },
@@ -745,25 +745,27 @@ describe('Systeme de logs automatiques et webhook (action-logs.js)', () => {
     assert.equal(adminReplies.length, 1);
     assert.equal(adminReplies[0].flags, V2_EPHEMERAL_FLAGS);
     const adminText = extractV2Text(adminReplies[0]);
-    assert.ok(adminText.includes('Detection automatique'));
+    assert.ok(adminText.includes('Configuration des logs'));
+    assert.ok(adminText.includes('Détection automatique'));
     assert.ok(adminText.includes('<#c-cmd-logs>'));
 
     const badUrlReplies = [];
     await commands.handleInteraction({
       isButton: () => false,
-      isModalSubmit: () => false,
-      isChatInputCommand: () => true,
-      commandName: 'logs',
+      isModalSubmit: () => true,
+      isChatInputCommand: () => false,
+      isFromMessage: () => false,
+      customId: 'logs:modal:webhook',
       guild,
       channel: logsChan,
       user: { id: 'admin-1', username: 'admin' },
       member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
       client: { user: { id: 'bot-1' } },
-      options: {
-        getSubcommand: () => 'webhook',
-        getString: () => 'http://127.0.0.1/ssrf',
+      fields: {
+        getTextInputValue: () => 'http://127.0.0.1/ssrf',
       },
-      async reply(msg) {
+      async deferReply() {},
+      async editReply(msg) {
         badUrlReplies.push(msg);
       },
     });

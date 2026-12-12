@@ -1,6 +1,15 @@
-const { ChannelType } = require('discord.js');
-const { normalizeKey, extractSnowflakeId, isManagedChannelType } = require('./channel-types');
+const { ChannelType, PermissionsBitField } = require('discord.js');
+const {
+  normalizeKey,
+  extractSnowflakeId,
+  isManagedChannelType,
+  parseOptionalBoolean,
+} = require('./channel-types');
 const { isGuildOwner } = require('./permissions');
+const {
+  isResourceChannel,
+  validateSelfAssignableRoles,
+} = require('./onboarding');
 
 const LOCKOUT_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 const BURST_WINDOW_MS = 2 * 60 * 1000; // Fenetre glissante 2 minutes
@@ -68,11 +77,36 @@ const WRITE_TOOLS = new Set([
   'archive_channel',
   'archive_role',
   'set_channel_permissions',
+  'manage_onboarding_default_channels',
+  'upsert_onboarding_prompt',
+  'manage_onboarding_option',
+  'delete_onboarding_prompt',
+  'configure_onboarding',
+  'configure_welcome_screen',
+  'create_automod_rule',
+  'modify_automod_rule',
+  'archive_automod_rule',
+  'delete_automod_rule',
+  'create_event',
+  'modify_event',
+  'delete_event',
 ]);
 
-const CREATION_TOOLS = new Set(['create_channel', 'create_category', 'create_role']);
-const DELETION_TOOLS = new Set(['delete_channel', 'delete_role']);
-const ARCHIVE_TOOLS = new Set(['archive_channel', 'archive_role']);
+const CREATION_TOOLS = new Set([
+  'create_channel',
+  'create_category',
+  'create_role',
+  'create_automod_rule',
+  'create_event',
+]);
+const DELETION_TOOLS = new Set([
+  'delete_channel',
+  'delete_role',
+  'delete_onboarding_prompt',
+  'delete_automod_rule',
+  'delete_event',
+]);
+const ARCHIVE_TOOLS = new Set(['archive_channel', 'archive_role', 'archive_automod_rule']);
 
 // Etat en memoire : lockouts (guildId:userId -> { expiresAt, reason, triggeredAt })
 const userLockouts = new Map();
@@ -144,7 +178,16 @@ function checkProtectedChannel(channel, guild, { actionLogs = null, member = nul
     };
   }
 
-  // 4. Description / topic protege
+  // 4. Salon de ressources officiel du Guide du serveur
+  if (isResourceChannel(channel)) {
+    return {
+      protected: true,
+      code: 'guild_resource_channel',
+      reason: `Le salon #${channel.name} est un salon de ressources officiel du Guide du serveur.`,
+    };
+  }
+
+  // 5. Description / topic protege
   if (hasProtectedTopicMarker(channel.topic)) {
     return {
       protected: true,
@@ -191,15 +234,169 @@ function resolveChannelInGuild(guild, rawRef) {
   return null;
 }
 
+function collectOnboardingRoleRefs(step) {
+  const refs = [];
+  const pushRefs = (raw) => {
+    if (Array.isArray(raw)) {
+      for (const r of raw) {
+        if (r !== undefined && r !== null && String(r).trim() !== '') refs.push(String(r).trim());
+      }
+    } else if (typeof raw === 'string' && raw.trim()) {
+      for (const part of raw.split(',')) {
+        if (part.trim()) refs.push(part.trim());
+      }
+    }
+  };
+  if (step.tool === 'upsert_onboarding_prompt' && Array.isArray(step.args?.options)) {
+    for (const opt of step.args.options) {
+      pushRefs(opt?.roles);
+    }
+  } else if (step.tool === 'manage_onboarding_option' && step.args?.action !== 'remove') {
+    pushRefs(step.args?.roles);
+  }
+  return refs;
+}
+
+function resolveRoleRefForCheck(guild, rawRef) {
+  const clean = String(rawRef || '').trim();
+  const norm = normalizeKey(clean);
+  const id = extractSnowflakeId(clean);
+  if (norm === '@everyone' || norm === 'everyone' || (id && guild?.id && id === guild.id)) {
+    return { id: guild?.id || 'everyone', name: '@everyone', managed: false, permissions: new PermissionsBitField(0n) };
+  }
+  if (!guild?.roles?.cache) return null;
+  if (id) return guild.roles.cache.get(id) || null;
+  const lower = clean.toLowerCase();
+  return (
+    Array.from(guild.roles.cache.values()).find(
+      (r) => r.name.toLowerCase() === lower || normalizeKey(r.name) === norm
+    ) || null
+  );
+}
+
+function collectAutoModExemptRoleRefs(step) {
+  const refs = [];
+  const pushRefs = (raw) => {
+    if (Array.isArray(raw)) {
+      for (const r of raw) {
+        if (r !== undefined && r !== null && String(r).trim() !== '') refs.push(String(r).trim());
+      }
+    } else if (typeof raw === 'string' && raw.trim()) {
+      for (const part of raw.split(',')) {
+        if (part.trim()) refs.push(part.trim());
+      }
+    }
+  };
+  if (step.tool === 'create_automod_rule' || step.tool === 'modify_automod_rule') {
+    pushRefs(step.args?.exempt_roles);
+    pushRefs(step.args?.add_exempt_roles);
+  }
+  return refs;
+}
+
 function inspectPlanForAntiNuke(plan, guild, member, { actionLogs = null } = {}) {
   const steps = Array.isArray(plan?.steps) ? plan.steps : [];
   if (steps.length === 0) {
     return { blocked: false, protectedViolation: null, triggers: [] };
   }
 
-  // 1. Verification absolue des salons vitaux (pour tout le monde, y compris proprietaire)
+  const plannedRoleAddedPerms = new Map();
+
+  // 1. Verification absolue des salons vitaux et anti-escalade Onboarding (y compris proprietaire)
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
+    if (step.tool === 'modify_role_perm') {
+      const rawRole = String(step.args?.role || '').trim();
+      const existing = resolveRoleRefForCheck(guild, rawRole);
+      const roleKey = existing?.id || normalizeKey(rawRole);
+      if (roleKey) {
+        let permSet = plannedRoleAddedPerms.get(roleKey);
+        if (!permSet) {
+          permSet = new Set(existing?.permissions ? new PermissionsBitField(existing.permissions).toArray() : []);
+          plannedRoleAddedPerms.set(roleKey, permSet);
+        }
+        if (Array.isArray(step.args?.add)) {
+          for (const p of step.args.add) permSet.add(String(p).trim());
+        }
+        if (Array.isArray(step.args?.remove)) {
+          for (const p of step.args.remove) permSet.delete(String(p).trim());
+        }
+      }
+    }
+
+    if (step.tool === 'upsert_onboarding_prompt' || step.tool === 'manage_onboarding_option') {
+      const roleRefs = collectOnboardingRoleRefs(step);
+      const resolvedRoles = [];
+      for (const ref of roleRefs) {
+        const existing = resolveRoleRefForCheck(guild, ref);
+        const roleKey = existing?.id || normalizeKey(ref);
+        const plannedPerms = roleKey ? plannedRoleAddedPerms.get(roleKey) : null;
+        if (existing) {
+          if (plannedPerms) {
+            resolvedRoles.push({
+              ...existing,
+              permissions: new PermissionsBitField([...plannedPerms].filter((k) => PermissionsBitField.Flags[k] !== undefined)),
+            });
+          } else {
+            resolvedRoles.push(existing);
+          }
+        } else if (plannedPerms) {
+          resolvedRoles.push({
+            id: 'planned-' + roleKey,
+            name: ref,
+            managed: false,
+            permissions: new PermissionsBitField([...plannedPerms].filter((k) => PermissionsBitField.Flags[k] !== undefined)),
+          });
+        }
+      }
+
+      if (resolvedRoles.length > 0) {
+        const sec = validateSelfAssignableRoles(guild, resolvedRoles, member);
+        if (!sec.ok) {
+          return {
+            blocked: true,
+            protectedViolation: {
+              stepIndex: i,
+              roleId: sec.role?.id || null,
+              roleName: sec.role?.name || null,
+              code: sec.critical ? 'critical_onboarding_role' : 'elevated_onboarding_role',
+              reason: sec.error,
+            },
+            requiresOwnerApproval: false,
+            triggers: [sec.critical ? 'critical_onboarding_role' : 'elevated_onboarding_role'],
+            reason: `Etape ${i + 1} (${step.tool}) bloquee : ${sec.error}`,
+          };
+        }
+      }
+    }
+
+    if (step.tool === 'create_automod_rule' || step.tool === 'modify_automod_rule') {
+      const exemptRefs = collectAutoModExemptRoleRefs(step);
+      for (const ref of exemptRefs) {
+        const normRef = normalizeKey(ref);
+        const idRef = extractSnowflakeId(ref);
+        if (
+          normRef === '@everyone' ||
+          normRef === 'everyone' ||
+          (idRef && guild?.id && idRef === guild.id)
+        ) {
+          return {
+            blocked: true,
+            protectedViolation: {
+              stepIndex: i,
+              roleId: guild?.id || null,
+              roleName: '@everyone',
+              code: 'automod_exempt_everyone',
+              reason: '🛡️ Securite : impossible d exempter le role @everyone dans AutoMod.',
+            },
+            requiresOwnerApproval: false,
+            triggers: ['automod_exempt_everyone'],
+            reason: `Etape ${i + 1} (${step.tool}) bloquee : 🛡️ Securite : impossible d exempter le role @everyone dans AutoMod.`,
+          };
+        }
+      }
+    }
+
     const isProtectedCheckTool =
       step.tool === 'delete_channel' ||
       step.tool === 'archive_channel' ||
@@ -235,11 +432,14 @@ function inspectPlanForAntiNuke(plan, guild, member, { actionLogs = null } = {})
 
   // 3. Analyse anti-nuke pour les non-proprietaires
   let deletions = 0;
+  let nonAutoModDeletions = 0;
   let archives = 0;
   let channelDeletions = 0;
   let roleDeletions = 0;
   let creations = 0;
   let mutations = 0;
+  let disablesOnboarding = false;
+  let automodDisables = 0;
   const createdChannelNameCounts = new Map();
   const createdPrefixCounts = new Map();
   const raidNamedTargets = [];
@@ -248,6 +448,7 @@ function inspectPlanForAntiNuke(plan, guild, member, { actionLogs = null } = {})
     if (WRITE_TOOLS.has(step.tool)) mutations += 1;
     if (DELETION_TOOLS.has(step.tool)) {
       deletions += 1;
+      if (step.tool !== 'delete_automod_rule') nonAutoModDeletions += 1;
       if (step.tool === 'delete_channel') channelDeletions += 1;
       if (step.tool === 'delete_role') roleDeletions += 1;
     }
@@ -257,18 +458,69 @@ function inspectPlanForAntiNuke(plan, guild, member, { actionLogs = null } = {})
     if (CREATION_TOOLS.has(step.tool)) {
       creations += 1;
     }
+    if (step.tool === 'configure_onboarding' && parseOptionalBoolean(step.args?.enabled) === false) {
+      disablesOnboarding = true;
+    }
+    if (
+      step.tool === 'delete_automod_rule' ||
+      step.tool === 'archive_automod_rule' ||
+      (step.tool === 'modify_automod_rule' && parseOptionalBoolean(step.args?.enabled) === false)
+    ) {
+      automodDisables += 1;
+    }
+
+    const candidateTexts = [];
+    if (step.tool === 'create_channel' || step.tool === 'create_category' || step.tool === 'create_role') {
+      if (step.args?.name) candidateTexts.push(step.args.name);
+    } else if (step.tool === 'modify_channel' || step.tool === 'modify_role_display') {
+      if (step.args?.new_name) candidateTexts.push(step.args.new_name);
+    } else if (step.tool === 'create_automod_rule' || step.tool === 'modify_automod_rule') {
+      if (step.args?.name) candidateTexts.push(step.args.name);
+      if (step.args?.new_name) candidateTexts.push(step.args.new_name);
+      if (step.args?.custom_message) candidateTexts.push(step.args.custom_message);
+      if (Array.isArray(step.args?.actions)) {
+        for (const act of step.args.actions) {
+          const msg = act?.custom_message ?? act?.customMessage ?? act?.metadata?.customMessage;
+          if (msg) candidateTexts.push(msg);
+        }
+      }
+    } else if (step.tool === 'upsert_onboarding_prompt') {
+      if (step.args?.title) candidateTexts.push(step.args.title);
+      if (Array.isArray(step.args?.options)) {
+        for (const opt of step.args.options) {
+          if (opt?.title) candidateTexts.push(opt.title);
+          if (opt?.description) candidateTexts.push(opt.description);
+        }
+      }
+    } else if (step.tool === 'manage_onboarding_option') {
+      if (step.args?.title) candidateTexts.push(step.args.title);
+      if (step.args?.description) candidateTexts.push(step.args.description);
+    } else if (step.tool === 'configure_welcome_screen') {
+      if (step.args?.description) candidateTexts.push(step.args.description);
+      if (Array.isArray(step.args?.channels)) {
+        for (const ch of step.args.channels) {
+          if (ch?.description) candidateTexts.push(ch.description);
+        }
+      }
+    } else if (step.tool === 'create_event' || step.tool === 'modify_event') {
+      if (step.args?.title) candidateTexts.push(step.args.title);
+      if (step.args?.name) candidateTexts.push(step.args.name);
+      if (step.args?.new_title) candidateTexts.push(step.args.new_title);
+      if (step.args?.new_name) candidateTexts.push(step.args.new_name);
+      if (step.args?.description) candidateTexts.push(step.args.description);
+      if (step.args?.location) candidateTexts.push(step.args.location);
+    }
+
+    for (const candidateText of candidateTexts) {
+      if (matchesRaidNamePattern(candidateText)) {
+        raidNamedTargets.push(String(candidateText).trim());
+      }
+    }
 
     const candidateName =
-      step.tool === 'create_channel' || step.tool === 'create_category' || step.tool === 'create_role'
-        ? step.args?.name
-        : step.tool === 'modify_channel' || step.tool === 'modify_role_display'
-          ? step.args?.new_name
-          : null;
+      step.tool === 'create_channel' ? step.args?.name : null;
 
     if (candidateName) {
-      if (matchesRaidNamePattern(candidateName)) {
-        raidNamedTargets.push(String(candidateName).trim());
-      }
       if (step.tool === 'create_channel') {
         const normName = normalizeKey(candidateName).replace(/\d+$/g, '').replace(/-+$/g, '').trim();
         if (normName) {
@@ -289,6 +541,27 @@ function inspectPlanForAntiNuke(plan, guild, member, { actionLogs = null } = {})
     triggers.push('raid_name_pattern');
     reasons.push(
       `Motif de raid detecte dans les noms (${raidNamedTargets.slice(0, 3).map((n) => `"${n}"`).join(', ')})`
+    );
+  }
+
+  if (disablesOnboarding && deletions > 0) {
+    triggers.push('onboarding_disable_with_deletions');
+    reasons.push(
+      'Desactivation de l Onboarding combinee a des suppressions dans le meme plan'
+    );
+  }
+
+  if (automodDisables > 0 && nonAutoModDeletions > 0) {
+    triggers.push('automod_disable_with_deletions');
+    reasons.push(
+      'Desactivation ou suppression AutoMod combinee a des suppressions dans le meme plan'
+    );
+  }
+
+  if (automodDisables > MAX_PLAN_ARCHIVES_NON_OWNER) {
+    triggers.push('mass_automod_disable');
+    reasons.push(
+      `Desactivation ou suppression en masse de regles AutoMod (${automodDisables} > limite ${MAX_PLAN_ARCHIVES_NON_OWNER})`
     );
   }
 

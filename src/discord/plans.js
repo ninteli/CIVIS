@@ -9,6 +9,7 @@ const {
   PermissionFlagsBits,
 } = require('discord.js');
 const memory = require('../agent/memory');
+const rateLimit = require('../agent/rate-limit');
 const { executeTool, executeUndoAction } = require('../agent/tool-executor');
 const { isGuildOwner } = require('../agent/permissions');
 const antiNuke = require('../agent/anti-nuke');
@@ -38,6 +39,7 @@ const PLAN_STEP_DELAY_MS = 350;
 const CUSTOM_ID_PREFIX = 'plan:';
 const PLAN_JSON_CACHE_TTL_MS = 30 * 60 * 1000;
 const PLAN_JSON_CACHE_MAX = 50;
+const MAX_PLAN_REVISIONS = 10;
 
 const pendingPlans = new Map();
 const planJsonSnapshots = new Map();
@@ -1675,6 +1677,35 @@ async function handlePlanModal(interaction) {
     return true;
   }
 
+  if ((pending.revisionAttempts || 0) >= MAX_PLAN_REVISIONS) {
+    await interaction.reply(
+      buildNoticePayload({
+        type: 'warning',
+        title: '🛑 Limite de révisions atteinte',
+        description:
+          'Ce plan a atteint la limite de ' +
+          MAX_PLAN_REVISIONS +
+          ' modifications. Lance un nouveau `/plan` si besoin.',
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  const limit = rateLimit.acquire(interaction.user.id);
+  if (!limit.ok) {
+    await interaction.reply(
+      buildNoticePayload({
+        type: 'warning',
+        title: '⏳ Un instant...',
+        description: limit.message,
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  pending.revisionAttempts = (pending.revisionAttempts || 0) + 1;
   pending.inProgress = true;
   clearTimeout(pending.timer);
 
@@ -1929,6 +1960,7 @@ async function handlePlanModal(interaction) {
       // Ignore followUp error
     }
   } finally {
+    rateLimit.release(interaction.user.id);
     if (pendingPlans.get(planId) === pending) {
       pending.inProgress = false;
       schedulePlanExpiration(planId);
@@ -1954,6 +1986,7 @@ module.exports = {
   PLAN_TIMEOUT_MS,
   ROLLBACK_WINDOW_MS,
   PLAN_STEP_DELAY_MS,
+  MAX_PLAN_REVISIONS,
   createPlanRequest,
   handlePlanButton,
   handlePlanModal,

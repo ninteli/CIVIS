@@ -776,13 +776,13 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
         isButton: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        commandName: 'set',
+        options: { getSubcommand: () => 'suggestions' },
         guild,
         channel: sugChan,
         user: { id: 'u-norm', username: 'user' },
         member: createMockMember({ id: 'u-norm', perms: ['SendMessages'] }),
         client: { user: { id: 'bot-1' } },
-        options: { getSubcommand: () => 'status' },
         async reply(msg) {
           deniedReplies.push(msg);
         },
@@ -792,26 +792,25 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
       assert.equal(deniedReplies[0].content, undefined);
       assert.ok(extractV2Text(deniedReplies[0]).includes('ManageGuild'));
 
-      // /suggestions on sans salon configure echoue proprement
+      // Activer sans salon configure affiche un avertissement dans le panneau
       const noChanOnReplies = [];
       await commands.handleInteraction({
-        isButton: () => false,
+        isButton: () => true,
         isModalSubmit: () => false,
-        isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        isChatInputCommand: () => false,
+        customId: 'suggestions:btn:toggle',
         guild,
         channel: sugChan,
         user: { id: 'admin-1', username: 'admin' },
         member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
         client: { user: { id: 'bot-1' } },
-        options: { getSubcommand: () => 'on' },
-        async reply(msg) {
+        async update(msg) {
           noChanOnReplies.push(msg);
         },
       });
       assert.equal(noChanOnReplies.length, 1);
-      assert.equal(noChanOnReplies[0].flags, V2_EPHEMERAL_FLAGS);
-      assert.ok(extractV2Text(noChanOnReplies[0]).includes('/suggestions set'));
+      assert.equal(noChanOnReplies[0].flags, V2_FLAG);
+      assert.ok(extractV2Text(noChanOnReplies[0]).includes('Salon requis'));
 
       // Statut par defaut : desactive sans salon configure
       const defaultStatusReplies = [];
@@ -819,38 +818,37 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
         isButton: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        commandName: 'set',
+        options: { getSubcommand: () => 'suggestions' },
         guild,
         channel: sugChan,
         user: { id: 'admin-1', username: 'admin' },
         member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
         client: { user: { id: 'bot-1' } },
-        options: { getSubcommand: () => 'status' },
         async reply(msg) {
           defaultStatusReplies.push(msg);
         },
       });
       assert.equal(defaultStatusReplies.length, 1);
-      assert.ok(extractV2Text(defaultStatusReplies[0]).includes('Desactivees'));
-      assert.ok(extractV2Text(defaultStatusReplies[0]).includes('Aucun salon configure'));
+      assert.ok(extractV2Text(defaultStatusReplies[0]).includes('Désactivées'));
+      assert.ok(extractV2Text(defaultStatusReplies[0]).includes('Aucun salon configuré'));
 
-      // Configurer via /suggestions set puis verifier /suggestions status
+      // Configurer via select:channel puis verifier le panneau
       const setReplies = [];
       await commands.handleInteraction({
         isButton: () => false,
+        isStringSelectMenu: () => false,
+        isChannelSelectMenu: () => true,
         isModalSubmit: () => false,
-        isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        isChatInputCommand: () => false,
+        customId: 'suggestions:select:channel',
+        values: [sugChan.id],
         guild,
         channel: sugChan,
         user: { id: 'admin-1', username: 'admin' },
         member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
         client: { user: { id: 'bot-1' } },
-        options: {
-          getSubcommand: () => 'set',
-          getChannel: () => sugChan,
-        },
-        async reply(msg) {
+        async update(msg) {
           setReplies.push(msg);
         },
       });
@@ -862,13 +860,13 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
         isButton: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        commandName: 'set',
+        options: { getSubcommand: () => 'suggestions' },
         guild,
         channel: sugChan,
         user: { id: 'admin-1', username: 'admin' },
         member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
         client: { user: { id: 'bot-1' } },
-        options: { getSubcommand: () => 'status' },
         async reply(msg) {
           statusReplies.push(msg);
         },
@@ -879,7 +877,7 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
       assert.ok(statusText.includes('Actives'));
       assert.ok(statusText.includes('<#c-sug-auto>'));
       assert.ok(statusText.includes('45s'));
-      assert.ok(statusText.includes('Accordee'));
+      assert.ok(statusText.includes('Accordée'));
 
       // Also verify missing ViewAuditLog warning appears cleanly
       const guildNoAudit = createMockGuild({
@@ -892,13 +890,13 @@ describe('Suggestions proactives sur Audit Logs (planner.js, plans.js, audit-sug
         isButton: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => true,
-        commandName: 'suggestions',
+        commandName: 'set',
+        options: { getSubcommand: () => 'suggestions' },
         guild: guildNoAudit,
         channel: sugChan,
         user: { id: 'admin-1', username: 'admin' },
         member: createMockMember({ id: 'admin-1', perms: ['ManageGuild'] }),
         client: { user: { id: 'bot-1' } },
-        options: { getSubcommand: () => 'status' },
         async reply(msg) {
           missingAuditReplies.push(msg);
         },

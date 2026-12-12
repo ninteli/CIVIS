@@ -8,22 +8,24 @@ Bot Discord d'administration de serveur propulsé par **IA locale (`llama.cpp`)*
 
 ## Fonctionnalités principales
 
-- **Conversation & lecture (`/ask`, `@CIVIS`)** : réponses contextuelles, analyse de la structure du serveur, recherche dans l'App Directory Discord.
-- **Agent d'administration (`/agent`)** : création, modification, archivage et suppression de salons, catégories, rôles et permissions avec contrôle strict des droits et de la hiérarchie Discord.
+- **Conversation & lecture (`/ask`, `@CIVIS`)** : réponses contextuelles, analyse de la structure du serveur, inspection des événements planifiés, des règles AutoMod, de l'Onboarding / *Salons et rôles* et de l'Écran de bienvenue, recherche dans l'App Directory Discord.
+- **Agent d'administration (`/agent`)** : création, modification, archivage et suppression de salons, catégories, rôles, permissions, événements planifiés (titre, lieu externe ou salon vocal/conférence, description, début et fin) et règles AutoMod (`Keyword`, `Spam`, `KeywordPreset`, `MentionSpam`, `MemberProfile` avec rotation automatique vers les logs `.md` en cas de quota atteint), configuration de l'Onboarding (*Salons et rôles*, salons par défaut, questions, options) et de l'Écran de bienvenue avec contrôle strict des droits et de la hiérarchie Discord.
 - **Planificateur multi-étapes (`/plan`)** : génération d'un plan complet avec pré-validation serveur, aperçu interactif, modification, validation puis exécution en direct.
 - **Validation publique par boutons** : délégation sécurisée lorsqu'un membre n'a pas les permissions requises, et confirmation obligatoire avant toute suppression (avec archivage automatique en cas d'expiration).
-- **Suggestions proactives (`/suggestions`)** : analyse des *Audit Logs* Discord pour proposer des suites logiques après une modification du serveur.
+- **Suggestions proactives (`/suggestions`)** : analyse des *Audit Logs* Discord (salons, rôles, événements planifiés, Onboarding, règles AutoMod) pour proposer des suites logiques après une modification du serveur.
 - **Journalisation chiffrée (`/logs`)** : envoi des actions dans un salon ou via webhook Discord (URLs chiffrées en AES-256-GCM).
-- **Clés API personnelles (`/apikey`)** : chaque utilisateur peut enregistrer sa propre clé API chiffrée en AES-256-GCM avec bascule automatique sur l'IA locale en cas d'erreur.
-- **Export & Import de configuration (`/export`, `/import`)** : export Markdown complet filtré selon les permissions du membre (avec guide JSON IA intégré) et import/pré-validation de scripts JSON jusqu'à 50 étapes avec résolution prioritaire par ID Snowflake.
-- **Protection Anti-Nuke, salons vitaux, arrêt d'urgence et rollback (300 s)** : détection des rafales et tentatives de raid (verrouillage temporaire 10 min et alerte `#logs`), protection des salons vitaux (règles, mises à jour, marqueurs de topic), bouton d'arrêt d'urgence et annulation des actions pendant 5 minutes.
+- **Clés API personnelles (`/apikey`)** : panneau interactif en Discord Components V2 (sélecteurs fournisseur/modèle/`thinking_level`, saisie en modale sécurisée, test, cascade automatique Gemini vers modèles réduits, chiffrement AES-256-GCM avec bascule automatique sur l'IA locale en cas d'erreur).
+- **Export & Import de configuration (`/export`, `/import`)** : export Markdown complet filtré selon les permissions du membre (incluant Onboarding, *Salons et rôles*, Écran de bienvenue et guide JSON IA intégré) et import/pré-validation de scripts JSON jusqu'à 50 étapes avec résolution prioritaire par ID Snowflake.
+- **Mode Application Utilisateur (User App) & MP directs** : CIVIS est utilisable partout (MP, groupes, serveurs où le bot n'est pas installé) via `/ask` (avec analyse de fichiers `.md`/`.json`/`.txt` et option `prive` + bouton *Partager ici*), `/brouillon` (préparation hors-ligne de scripts JSON pour `/import`, avec ou sans export `.md`), `/apikey`, `/ping`, la discussion libre en message privé direct, et 3 menus contextuels clic droit sur les messages (`Demander à CIVIS…`, `Résumer / Expliquer`, `Traduire`). Les commandes serveur affichent un encart Alpha fermée (lien Discord + GitHub d'auto-hébergement) hors serveur installé.
+- **Protection Anti-Nuke, salons vitaux, arrêt d'urgence et rollback (300 s)** : détection des rafales et tentatives de raid (verrouillage temporaire 10 min et alerte `#logs`), protection des salons vitaux (règles, mises à jour, ressources du Guide du serveur, marqueurs de topic), anti-escalade sur les rôles auto-attribuables de l'Onboarding, bouton d'arrêt d'urgence et annulation des actions pendant 5 minutes.
 
 ## Prérequis
 
 - **Node.js** `>= 20.0.0`
 - Un bot créé sur le [Discord Developer Portal](https://discord.com/developers/applications) :
   - Activer l'intent privilégié **Message Content Intent** (*Bot → Privileged Gateway Intents*).
-  - Inviter le bot avec les scopes `bot` et `applications.commands` et les permissions nécessaires (ex. `Manage Channels`, `Manage Roles`, `View Audit Log`, `Send Messages`, `Embed Links`, `Manage Webhooks`).
+  - Dans *Installation → Installation Contexts*, activer **Guild Install** (scopes `bot` + `applications.commands`) et **User Install** (scope `applications.commands`) pour le mode Application Utilisateur.
+  - Inviter le bot sur vos serveurs avec les permissions nécessaires (ex. `Manage Guild`, `Manage Channels`, `Manage Roles`, `Manage Events`, `View Audit Log`, `Send Messages`, `Embed Links`, `Manage Webhooks`).
 - *(Optionnel mais recommandé pour le mode local gratuit)* **`llama.cpp`** compilé (`llama-server`) et les modèles GGUF :
   - `gemma-3-1b-it-q4_k_m.gguf` (~0,8 Go) : conversation
   - `qwen2.5-3b-instruct-q4_k_m.gguf` (~2 Go) : agent / plans
@@ -71,7 +73,7 @@ Lancez directement le bot :
 npm start
 ```
 
-Les utilisateurs pourront configurer leur propre clé via `/apikey set`.
+Les utilisateurs pourront configurer leur propre clé via `/apikey`.
 
 ## Structure du projet
 
@@ -79,6 +81,7 @@ Les utilisateurs pourront configurer leur propre clé via `/apikey set`.
 CIVIS/
 ├── .env.example                # Modele de configuration (.env hors Git)
 ├── .github/workflows/ci.yml    # Integration continue (npm test)
+├── CHANGELOG.md                # Historique complet des versions
 ├── config.js                   # Config centrale (prompt systeme, modeles locaux)
 ├── index.js                    # Point d'entree
 ├── models-preset.ini.example   # Modele de presets du routeur llama-server
@@ -90,6 +93,7 @@ CIVIS/
     ├── version.json            # Metadonnees de la version snapshot actuelle (genere)
     ├── discord/
     │   ├── action-logs.js      # Journal des actions (/logs : salon ou webhook chiffre)
+    │   ├── apikey-panel.js     # Panneau interactif Components V2 pour /apikey
     │   ├── approvals.js        # Demandes de validation publique par boutons
     │   ├── audit-suggestions.js# Suggestions proactives a partir de l'audit log (/suggestions)
     │   ├── client.js           # Client Discord
@@ -99,19 +103,24 @@ CIVIS/
     │   ├── plan-import.js      # Import/validation de scripts JSON externes (/import) et guide IA
     │   ├── plans.js            # Validation et execution en direct des plans multi-etapes
     │   ├── server-export.js    # Export Markdown (.md) complet et filtre du serveur (/export)
-    │   └── ui-v2.js            # Composants Discord Components V2
+    │   ├── ui-v2.js            # Composants Discord Components V2
+    │   └── user-app.js         # Mode Application Utilisateur (alpha fermee, menus clic droit, pieces jointes, partage)
     └── agent/
         ├── anti-nuke.js        # Protection anti-raid/anti-rafale et salons vitaux
+        ├── automod.js          # Logique metier AutoMod Discord (filtres, actions, quotas, export)
         ├── brain.js            # Orchestration LLM + outils (modes chat / agent)
         ├── channel-types.js    # Types de salons Discord
         ├── colors.js           # Palette et resolution des couleurs de roles
         ├── debug.js            # Toggle mode debug
+        ├── gemini.js           # Client natif Gemini Interactions (v1beta), retry & cascade modeles reduits
         ├── llm.js              # Client HTTP (API externe + fallback IA locale)
         ├── master-key.js       # Cle maitre de chiffrement (stockee hors de data/)
         ├── memory.js           # Memoire par salon
+        ├── onboarding.js       # Logique metier Onboarding, Salons & roles et Ecran de bienvenue
         ├── permissions.js      # Controle des permissions et hierarchie Discord
         ├── planner.js          # Planification multi-etapes et pre-validation serveur
         ├── rate-limit.js       # Limitation de debit et concurrence par utilisateur
+        ├── scheduled-events.js # Logique metier Evenements planifies Discord (dates, lieux, validation)
         ├── tool-executor.js    # Execution des outils sur Discord
         ├── tools.js            # Definitions des outils pour le LLM
         └── user-keys.js        # Stockage chiffre par utilisateur des cles API
@@ -119,17 +128,20 @@ CIVIS/
 
 ## Commandes Discord
 
-- `/ping` : Test basique (latence et version snapshot actuelle)
-- `/ask question:<texte>` : Poser une question (mode conversation + lecture)
-- `/agent demande:<texte>` : Action unitaire (créer/modifier/archiver/supprimer salons, catégories ou rôles, gérer les permissions)
-- `/plan demande:<texte>` : Configuration multi-étapes du serveur (aperçu, modification, validation puis exécution en direct)
-- `/apikey set|model|test|status|clear` : Gérer sa clé API personnelle (réponses éphémères)
-- `/logs set|webhook|status|test|off` : Journal des actions de CIVIS dans un salon ou via webhook
-- `/suggestions on|off|set|cooldown|status` : Suggestions proactives de plans après modification du serveur (désactivées par défaut, nécessitent un salon configuré)
-- `/export [public] [guide_ia]` : Exporte en fichier Markdown (`.md`) toutes les informations accessibles du serveur (filtré selon les permissions du membre ; option `public` réservée à `ManageGuild`) + guide JSON pour IA externe
-- `/import [fichier] [json]` : Importe et pré-valide un script JSON de modifications (jusqu'à 50 étapes, généré par Gemini ou une autre IA) avec aperçu interactif par boutons et exécution en direct
-- `/debugmod` : Active/désactive le mode debug
-- `@CIVIS <message>` : Conversation par mention (seule la vraie mention `@` déclenche le bot)
+- `/ping` : Test basique (latence et version snapshot actuelle) — *partout (Guild + User App)*
+- `/ask question:<texte> [fichier] [prive]` : Poser une question (mode conversation + lecture, recherche App Directory, analyse de fichier `.md`/`.json`/`.txt`, option `prive` avec bouton *Partager ici*) — *partout (Guild + User App)*
+- `/brouillon demande:<texte> [export] [prive]` : Génère hors-ligne un script `.json` validé et prêt pour `/import` (optionnellement à partir d'un fichier `/export` `.md`) — *partout (Guild + User App)*
+- `/agent demande:<texte>` : Action unitaire (créer/modifier/archiver/supprimer salons, catégories ou rôles, gérer les permissions) — *serveur uniquement*
+- `/plan demande:<texte>` : Configuration multi-étapes du serveur (aperçu, modification, validation puis exécution en direct) — *serveur uniquement*
+- `/set apikey` : Panneau interactif Components V2 de configuration IA (fournisseur, clé API chiffrée saisie par modale, sélecteur de modèle, test, options Gemini `thinking_level` et cascade automatique) — *partout (Guild + User App)*
+- `/set logs` : Journal des actions de CIVIS dans un salon ou via webhook (panneau interactif) — *serveur uniquement*
+- `/set suggestions` : Suggestions proactives de plans après modification du serveur (désactivées par défaut, nécessitent un salon configuré) — *serveur uniquement*
+- `/export [public] [guide_ia]` : Exporte en fichier Markdown (`.md`) toutes les informations accessibles du serveur (filtré selon les permissions du membre ; option `public` réservée à `ManageGuild`) + guide JSON pour IA externe — *serveur uniquement*
+- `/import [fichier] [json]` : Importe et pré-valide un script JSON de modifications (jusqu'à 50 étapes, généré par Gemini, `/brouillon` ou une autre IA) avec aperçu interactif par boutons et exécution en direct — *serveur uniquement*
+- `/debugmod` : Active/désactive le mode debug — *serveur uniquement*
+- **Clic droit sur un message → Applications** : `Demander à CIVIS…` (modale), `Résumer / Expliquer`, `Traduire` (réponses éphémères avec bouton *Partager ici*) — *partout (Guild + User App)*
+- `@CIVIS <message>` : Conversation par mention sur serveur (seule la vraie mention `@` déclenche le bot)
+- **Message privé direct (`BotDM`)** : Discussion libre et analyse de fichiers joints `.md`/`.json`/`.txt` directement en MP sans `@mention`
 
 ## Gestion des modèles locaux
 
@@ -139,7 +151,7 @@ CIVIS/
 
 La clé maître qui chiffre `data/user-keys.json` et les webhooks de `data/guild-logs.json` (AES-256-GCM authentifié avec AAD) est stockée **hors du dossier `data/`**, afin qu'une sauvegarde ou fuite de `data/` ne suffise pas à déchiffrer les secrets.
 
-Le serveur `llama-server` local est également protégé par `LLM_API_KEY` (`Authorization: Bearer`), généré automatiquement par `start.sh` dans `.env` si absent.
+Le serveur `llama-server` local est également protégé par `LLM_API_KEY` (`LLAMA_API_KEY`), généré automatiquement en mémoire par `start.sh` s'il est absent de `.env` (définissez `LLM_API_KEY` dans `.env` si vous lancez `npm start` séparément). Les requêtes vers le modèle local passent par un timeout strict et une file d'attente bornée.
 
 Ordre de résolution de la clé maître :
 1. Variable d'environnement `KEY_ENCRYPTION_SECRET` (dérivée par `scrypt`) : recommandé en déploiement serveur / systemd.
@@ -154,9 +166,11 @@ Consultez [SECURITY.md](SECURITY.md) pour signaler une vulnérabilité.
 npm test
 ```
 
-## Versioning automatique (Snapshots)
+## Versioning automatique (Snapshots) & Changelog
 
 À chaque redémarrage (`index.js` ou `npm run snapshot`), CIVIS calcule l'empreinte SHA-256 du code source (`src/`, fichiers `.js`/`.sh` racine et `package.json` hors champ `version`). En cas de modification, il incrémente automatiquement la version au format `<base>-snapshot.YYYYMMDD.<N>` dans `package.json` et `src/version.json`, puis l'affiche en statut Discord personnalisé (`v<version>`).
+
+Consultez [CHANGELOG.md](CHANGELOG.md) pour l'historique détaillé des versions.
 
 ## Contribuer
 

@@ -15,8 +15,8 @@ const PROVIDERS = {
   gemini: {
     id: 'gemini',
     label: 'Gemini (Google)',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-3.8-flash',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-4-hydrogen',
   },
   groq: {
     id: 'groq',
@@ -43,6 +43,19 @@ const PROVIDERS = {
     defaultModel: null,
   },
 };
+
+const GEMINI_THINKING_LEVELS = ['auto', 'minimal', 'low', 'medium', 'high'];
+const DEFAULT_GEMINI_THINKING_LEVEL = 'auto';
+const DEFAULT_GEMINI_CASCADE = true;
+
+function normalizeGeminiThinkingLevel(value) {
+  const clean = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return GEMINI_THINKING_LEVELS.includes(clean) ? clean : DEFAULT_GEMINI_THINKING_LEVEL;
+}
+
+function normalizeGeminiCascade(value) {
+  return typeof value === 'boolean' ? value : DEFAULT_GEMINI_CASCADE;
+}
 
 function maskApiKey(key) {
   const s = String(key || '');
@@ -332,7 +345,7 @@ function createUserKeyStore(dataDir, options = {}) {
     }
   }
 
-  function setUserConfig(userId, { provider, apiKey, model, customUrl }) {
+  function setUserConfig(userId, { provider, apiKey, model, customUrl, geminiThinkingLevel, geminiCascade }) {
     const uid = String(userId || '').trim();
     if (!uid) {
       return { ok: false, error: 'Identifiant utilisateur invalide.' };
@@ -369,10 +382,17 @@ function createUserKeyStore(dataDir, options = {}) {
         error: 'Le nom du modele est requis pour le fournisseur Personnalise.',
       };
     }
+    if (resolvedModel.length > 120 || /\s/.test(resolvedModel)) {
+      return {
+        ok: false,
+        error: 'Nom de modele invalide (1 a 120 caracteres sans espaces).',
+      };
+    }
 
     const maskedKey = maskApiKey(cleanKey);
     const store = readStore();
-    store[uid] = {
+    const existing = Object.prototype.hasOwnProperty.call(store, uid) ? store[uid] : null;
+    const nextRecord = {
       provider: preset.id,
       label: preset.label,
       baseUrl,
@@ -381,17 +401,38 @@ function createUserKeyStore(dataDir, options = {}) {
       updatedAt: new Date().toISOString(),
       secret: encryptSecret(cleanKey, buildSecretAad(uid, preset.id, baseUrl)),
     };
+
+    if (preset.id === 'gemini') {
+      const preservedLevel =
+        existing && existing.provider === 'gemini' ? existing.geminiThinkingLevel : undefined;
+      const preservedCascade =
+        existing && existing.provider === 'gemini' ? existing.geminiCascade : undefined;
+      nextRecord.geminiThinkingLevel = normalizeGeminiThinkingLevel(
+        geminiThinkingLevel !== undefined ? geminiThinkingLevel : preservedLevel
+      );
+      nextRecord.geminiCascade = normalizeGeminiCascade(
+        geminiCascade !== undefined ? geminiCascade : preservedCascade
+      );
+    }
+
+    store[uid] = nextRecord;
     writeStore(store);
+
+    const summary = {
+      provider: preset.id,
+      label: preset.label,
+      baseUrl,
+      model: resolvedModel,
+      maskedKey,
+    };
+    if (preset.id === 'gemini') {
+      summary.geminiThinkingLevel = nextRecord.geminiThinkingLevel;
+      summary.geminiCascade = nextRecord.geminiCascade;
+    }
 
     return {
       ok: true,
-      summary: {
-        provider: preset.id,
-        label: preset.label,
-        baseUrl,
-        model: resolvedModel,
-        maskedKey,
-      },
+      summary,
     };
   }
 
@@ -408,7 +449,8 @@ function createUserKeyStore(dataDir, options = {}) {
     );
     if (!apiKey) return null;
 
-    return {
+    const cfg = {
+      userId: uid,
       provider: record.provider,
       label: record.label,
       baseUrl: record.baseUrl,
@@ -416,6 +458,11 @@ function createUserKeyStore(dataDir, options = {}) {
       apiKey,
       maskedKey: record.maskedKey,
     };
+    if (record.provider === 'gemini') {
+      cfg.geminiThinkingLevel = normalizeGeminiThinkingLevel(record.geminiThinkingLevel);
+      cfg.geminiCascade = normalizeGeminiCascade(record.geminiCascade);
+    }
+    return cfg;
   }
 
   function getUserStatus(userId) {
@@ -425,7 +472,7 @@ function createUserKeyStore(dataDir, options = {}) {
     const record = Object.prototype.hasOwnProperty.call(store, uid) ? store[uid] : null;
     if (!record) return null;
 
-    return {
+    const status = {
       provider: record.provider,
       label: record.label,
       baseUrl: record.baseUrl,
@@ -433,6 +480,11 @@ function createUserKeyStore(dataDir, options = {}) {
       maskedKey: record.maskedKey,
       updatedAt: record.updatedAt,
     };
+    if (record.provider === 'gemini') {
+      status.geminiThinkingLevel = normalizeGeminiThinkingLevel(record.geminiThinkingLevel);
+      status.geminiCascade = normalizeGeminiCascade(record.geminiCascade);
+    }
+    return status;
   }
 
   function clearUserConfig(userId) {
@@ -465,12 +517,83 @@ function createUserKeyStore(dataDir, options = {}) {
     if (!Object.prototype.hasOwnProperty.call(store, uid)) {
       return {
         ok: false,
-        error: 'Aucune cle API configuree. Utilise d abord /apikey set.',
+        error: 'Aucune cle API configuree. Utilise d abord /apikey.',
       };
     }
 
     const record = store[uid];
     record.model = cleanModel;
+    record.updatedAt = new Date().toISOString();
+    writeStore(store);
+
+    const summary = {
+      provider: record.provider,
+      label: record.label,
+      baseUrl: record.baseUrl,
+      model: cleanModel,
+      maskedKey: record.maskedKey,
+    };
+    if (record.provider === 'gemini') {
+      summary.geminiThinkingLevel = normalizeGeminiThinkingLevel(record.geminiThinkingLevel);
+      summary.geminiCascade = normalizeGeminiCascade(record.geminiCascade);
+    }
+
+    return {
+      ok: true,
+      summary,
+    };
+  }
+
+  function updateUserGeminiOptions(userId, { thinkingLevel, cascade } = {}) {
+    const uid = String(userId || '').trim();
+    if (!uid) {
+      return { ok: false, error: 'Identifiant utilisateur invalide.' };
+    }
+
+    const store = readStore();
+    if (!Object.prototype.hasOwnProperty.call(store, uid)) {
+      return {
+        ok: false,
+        error: 'Aucune cle API configuree. Utilise d abord /apikey.',
+      };
+    }
+
+    const record = store[uid];
+    if (record.provider !== 'gemini') {
+      return {
+        ok: false,
+        error: 'Ces options sont reservees au fournisseur Gemini (Google).',
+      };
+    }
+
+    if (thinkingLevel !== undefined) {
+      const cleanLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim().toLowerCase() : '';
+      if (!GEMINI_THINKING_LEVELS.includes(cleanLevel)) {
+        return {
+          ok: false,
+          error:
+            'Niveau de reflexion invalide (valeurs autorisees : ' +
+            GEMINI_THINKING_LEVELS.join(', ') +
+            ').',
+        };
+      }
+      record.geminiThinkingLevel = cleanLevel;
+    } else {
+      record.geminiThinkingLevel = normalizeGeminiThinkingLevel(record.geminiThinkingLevel);
+    }
+
+    if (cascade !== undefined) {
+      if (typeof cascade !== 'boolean') {
+        return {
+          ok: false,
+          error: 'Le parametre cascade doit etre un booleen.',
+        };
+      }
+      record.geminiCascade = cascade;
+    } else {
+      record.geminiCascade = normalizeGeminiCascade(record.geminiCascade);
+    }
+
     record.updatedAt = new Date().toISOString();
     writeStore(store);
 
@@ -480,8 +603,10 @@ function createUserKeyStore(dataDir, options = {}) {
         provider: record.provider,
         label: record.label,
         baseUrl: record.baseUrl,
-        model: cleanModel,
+        model: record.model,
         maskedKey: record.maskedKey,
+        geminiThinkingLevel: record.geminiThinkingLevel,
+        geminiCascade: record.geminiCascade,
       },
     };
   }
@@ -492,6 +617,7 @@ function createUserKeyStore(dataDir, options = {}) {
     getUserStatus,
     clearUserConfig,
     updateUserModel,
+    updateUserGeminiOptions,
   };
 }
 
@@ -503,6 +629,9 @@ const defaultStore = createUserKeyStore(
 
 module.exports = {
   PROVIDERS,
+  GEMINI_THINKING_LEVELS,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  DEFAULT_GEMINI_CASCADE,
   maskApiKey,
   validateCustomUrl,
   validateCustomUrlDns,
@@ -513,4 +642,5 @@ module.exports = {
   getUserStatus: defaultStore.getUserStatus,
   clearUserConfig: defaultStore.clearUserConfig,
   updateUserModel: defaultStore.updateUserModel,
+  updateUserGeminiOptions: defaultStore.updateUserGeminiOptions,
 };

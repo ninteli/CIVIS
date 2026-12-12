@@ -14,6 +14,7 @@ const { executeTool } = require('../src/agent/tool-executor');
 const planner = require('../src/agent/planner');
 const plans = require('../src/discord/plans');
 const antiNuke = require('../src/agent/anti-nuke');
+const rateLimit = require('../src/agent/rate-limit');
 const {
   V2_FLAG,
   V2_EPHEMERAL_FLAGS,
@@ -353,6 +354,7 @@ function createModalSubmitInteraction({
 afterEach(() => {
   plans.clearAllPendingPlans();
   antiNuke.clearAll();
+  rateLimit.clearAll();
 });
 
 describe('Nouveaux outils de structuration serveur (categories, permissions salons)', () => {
@@ -1301,6 +1303,7 @@ describe('Permissions de categorie entiere et modification interactive de plan',
     assert.equal(extractV2Buttons(restoredReply)[0].disabled, false);
 
     // Succes v2 + double soumission simultanee bloquee -> v2 destructive, Danger button, execute v2
+    rateLimit.clearAll();
     mode = 'delay';
     const modal1 = createModalSubmitInteraction({
       customId: 'plan:revise:' + planId,
@@ -1385,6 +1388,7 @@ describe('Permissions de categorie entiere et modification interactive de plan',
         }),
     });
 
+    rateLimit.clearAll();
     const revBeforeExp = createModalSubmitInteraction({
       customId: 'plan:revise:' + planIdExp,
       guild,
