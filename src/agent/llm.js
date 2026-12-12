@@ -98,7 +98,6 @@ function createLocalLlmQueue({
           "⏳ Temps d'attente dépassé dans la file du serveur IA local. Réessaie dans un instant ou configure `/set apikey`.";
         reject(err);
       }, waitMs);
-      entry.timer.unref?.();
       queue.push(entry);
     });
   }
