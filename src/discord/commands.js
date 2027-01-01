@@ -25,6 +25,7 @@ const serverExport = require('./server-export');
 const planImport = require('./plan-import');
 const userApp = require('./user-app');
 const apiKeyPanel = require('./apikey-panel');
+const { imageCommand, handleImage, saveImageKey } = require('./images');
 const logsPanel = require('./logs-panel');
 const suggestionsPanel = require('./suggestions-panel');
 const { COLORS, buildV2Card, buildV2Message } = require('./ui-v2');
@@ -48,6 +49,7 @@ function withUserAppSupport(builder) {
 }
 
 const commandsData = [
+  withUserAppSupport(imageCommand).toJSON(),
   withUserAppSupport(
     new SlashCommandBuilder()
       .setName('ping')
@@ -293,6 +295,7 @@ async function handleInteraction(interaction) {
     return;
   }
   if (typeof interaction.isModalSubmit === 'function' && interaction.isModalSubmit()) {
+    if (interaction.customId?.startsWith('image-key:')) return saveImageKey(interaction);
     if (interaction.customId && interaction.customId.startsWith('apikey:')) {
       return apiKeyPanel.handleApiKeyModal(interaction, { apiKeyRateLimit });
     }
@@ -319,6 +322,8 @@ async function handleInteraction(interaction) {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName, channel, user, member } = interaction;
+
+  if (commandName === 'image') return handleImage(interaction);
 
   if (commandName === 'ping') {
     const wsPing = interaction.client?.ws?.ping;
