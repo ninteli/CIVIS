@@ -74,6 +74,23 @@ npm start
 
 Les utilisateurs pourront configurer leur propre clé via `/apikey`.
 
+### Images privées (facultatif)
+
+La génération est désactivée par défaut. Pour autoriser certains salons, définissez
+`CIVIS_IMAGE_CHANNEL_IDS` avec leurs identifiants Discord séparés par des virgules.
+En message privé, seule la suppression reste disponible.
+
+1. Dans un salon autorisé, ouvrez `/image configurer`. Choisissez OpenAI ou Deftrouter
+   et saisissez la clé correspondante dans la fenêtre. Elle est chiffrée séparément
+   de la clé de discussion. Une nouvelle configuration remplace la précédente.
+2. Avec `/image generer`, sélectionnez le même fournisseur. Il reçoit votre description
+   et peut facturer la génération. Seul le demandeur voit le résultat dans Discord.
+3. Utilisez `/image oublier` pour effacer la clé image sans modifier la discussion.
+
+Une seule génération à la fois par utilisateur, puis 30 secondes d’attente.
+En cas de délai dépassé ou de pièce jointe refusée, consultez la consommation du
+fournisseur avant de recommencer. CIVIS ne relance pas la requête automatiquement.
+
 ## Structure du projet
 
 ```text
